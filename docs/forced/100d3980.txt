@@ -1,7 +1,8 @@
-# StackPack::ComputeLiveOnDef (src/stackpack/liveness.cpp). The branch counts are a model, not the original's profile: a
-# third of the branches have the odds that the original showed while it compiled sample files, the odds of the others (83 of
-# 120) were solved, so that registers and block order come out as in the original. Each inlined helper has a line of its
-# own, one for each place of use (the template argument At).
+# StackPack::ComputeLiveOnDef (src/stackpack/liveness.cpp). The branch counts are a model, not the original's profile: 28 of
+# the 120 branches have the odds that the original showed while it compiled sample files (to within 0.02), the odds of 83
+# others were changed, by search, until registers and block order came out as in the original, and 9 branches were never
+# reached in the samples, so theirs are chosen. Each inlined helper has a line of its own, one for each place of use (the
+# template argument At).
 # prio: seven variables whose place in the colouring order the model does not give. reg: the registers of single pieces;
 # most are the saved group of a points-at set, which the original loads into eax each time.
 counts ?ComputeLiveOnDef@StackPack@@IAEXPAUtagFUNC@@@Z entry=100000 fill @23=221 @24=99779 L14#1=99990/1077635 L22#1=1175959/4936261 @59=1666 @60=1175959 L23#1=4007550/2104670 L25#1=4007550/0 L25#3=27902/3979648 L25#4=3340524/639124 L28#1=1048/627849 L32#1=3397968/335907 @103=609582 @104=3397968 L34#1=3294852/439023 L41#1=527637/721134 L44#1=543796/177338 L44#2=177063/275 L44#4=509602/34468 L44#5=1/34467 L55#1=1135512/761625 @171=7142 @172=761625 L57#1=1281576/615561 L59#1=1269118/12458 L66#1=2529656/607412 @203=161355 @204=607412 L68#1=2535592/601476 L71#1=700645/1834947 L71#2=11216/1823731 L71#3=1809858/13873 L75#1=767879/888 L81#1=2618928/1388622 L83#1=492043/623047 v@1=2:1248771,4:74846,6:693921,3:1277314

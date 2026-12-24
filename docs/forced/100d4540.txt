@@ -1,7 +1,8 @@
 # StackPack::ComputeLocalLiveness (src/stackpack/liveness.cpp). The branch counts are a model, not the original's profile:
-# about half of the branches have the odds that the original showed while it compiled sample files, the odds of the others
-# (63 of 130) were solved, so that registers and block order come out as in the original. Each inlined helper has a line of
-# its own, one for each place of use (the template argument At or Forward).
+# 51 of the 130 branches have the odds that the original showed while it compiled sample files (to within 0.02), the odds
+# of 63 others were changed, by search, until registers and block order came out as in the original, and 16 branches were
+# never reached in the samples, so theirs are chosen. Each inlined helper has a line of its own, one for each place of use
+# (the template argument At or Forward).
 # prio: three variables whose place in the colouring order the model does not give. reg and slot: single pieces and frame
 # elements that c2 would put elsewhere with these counts.
 counts ?ComputeLocalLiveness@StackPack@@IAEXPAUtagFUNC@@@Z entry=100000 fill L4#1=99530/1269225 @7=470 @8=99530 L12#1=501545/867210 L16#1=1368437/6789555 @51=318 @52=1368437 L17#1=5183633/2974359 L19#1=5041419/12655582 @59=142214 @60=5041419 L21#1=7343062/10353939 L26#1=23648/1798009 L26#2=34365/1763644 L28#1=1243871/519773 L41#1=5171887/2821490 @99=11746 @100=5171887 L43#1=2007684/5985693 L50#1=13129/327787 L58#1=63099/277817 L58#2=1542/276275 L58#3=86078/190197 L58#4=190135/62 L78#1=208590/3302655 @179=1341 @180=208590 L80#1=3501081/1688355 @187=10164 @188=3501081 L83#1=2227864/1283381 L92#1=109931/98659 L96#1=239276/3194091 L98#1=2941570/1706599 @231=491797 @232=2941570 L101#1=5601/3427766 L109#1=143817/95459 L111#1=99930/1240450 v@1=2:1821657,4:1108912,6:3657327,3:755166 v@2=2:383009,4:611736,6:623786,3:389153
