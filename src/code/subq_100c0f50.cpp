@@ -244,7 +244,8 @@ static __forceinline void PutCallTarget(Tuple *t, int size, int disp)
         PutValue(0, 2);
         PutValue((__int64)disp, 4);
     } else {
-        PutValue((__int64)disp, size);
+        __int64 distance = disp;
+        PutValue(distance, size);
     }
 }
 
@@ -293,7 +294,7 @@ static __forceinline void Swap(Tuple *&a, Tuple *&b)
 static __forceinline const __int64 *DopeOf(unsigned opcode) { const __int64 *d = &Opcode_dope[opcode]; __assume(d != 0); return d; }
 #define DOPE(mask) (*DopeOf(t->opcode) & (mask))
 static __forceinline int IntOf(Tuple *t) { int number = t->intValue; __assume(t != 0); return number; }
-#define EMIT(byte) *tls_0.Cp++ = (char)(byte)
+#define EMIT(byte) { char *&place = tls_0.Cp; *place++ = (char)(byte); }
 
 // ModRM byte, SIB byte and displacement of `op`; `number` is the other register, or the opcode extension.
 static __forceinline char *RexPlace(ThreadState *state) { __assume(state != 0); return &state->rex; }
@@ -421,12 +422,20 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
         case 0x415: case 0x416:
             w = b->type.Size() == 8;
             break;
-        case 0x476: case 0x4d8: case 0x4d9: case 0x4da: case 0x4db: case 0x4dc: case 0x4dd: case 0x4de:
+        case 0x476:                             // four arms with one body: their number shows in the order of the stack slots
+            c = 0;
+            n--;
+            break;
+        case 0x4d8: case 0x4d9: case 0x4da: case 0x4db: case 0x4dc: case 0x4dd: case 0x4de:
         case 0x4df: case 0x4e5:
             c = 0;
             n--;
             break;
-        case 0x4e0: case 0x4e1: case 0x4e6: case 0x4e7:
+        case 0x4e0: case 0x4e1:
+            c = 0;
+            n--;
+            break;
+        case 0x4e6: case 0x4e7:
             c = 0;
             n--;
             break;
@@ -673,7 +682,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
 
             case 7:                                     // no operand
                 if (Opcode_byte2[t->opcode])
-                    EMIT(Opcode_byte2[t->opcode]);
+                    EMIT(Opcode_byte2[OpcodeOf(t)]);
                 break;
 
             case 8:                                     // short jump
@@ -743,19 +752,20 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 }
                 break;
 
-            case 0xc:                                   // push or pop of a segment register
+            case 0xc:  {                                // push or pop of a segment register
                 if (!IS_SEGMENT(a))
                     continue;
-                p = buf + 1;
-                tls_0.Cp = p;
+                char *&place = tls_0.Cp;
+                place = p = buf + 1;
                 EMIT(*opbyte);
                 if (a->reg->number <= 0x48) {
                     buf[1] |= (CodeOf(a) & 3) << 3;
                 } else {                                // fs, gs: 0f a0, 0f a1, 0f a8, 0f a9
                     buf[1] = 0xf;
-                    EMIT(Second(t->opcode != 0x1fd) | (CodeOf(a) & 7) << 3);
+                    *place++ = Second(t->opcode != 0x1fd) | (CodeOf(a) & 7) << 3;
                 }
                 break;
+            }
 
             case 0xd:                                   // the instructions that are like no other
                 switch (t->opcode) {
@@ -772,7 +782,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     break;
 
                 case 0x54: case 0x121: case 0x2b2: case 0x4ea: case 0x4eb: case 0x4ed: case 0x4ee:  // cmpxchg, xadd
-                    ;
+                    ;                                   // the original's jump table has two targets for this one body
                 case 0x122: case 0x123: case 0x124: case 0x125: case 0x126:
                     MAKE_EA(a, b->reg->code);
                     if (size != 1)
@@ -857,11 +867,11 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 case 0xf5:                              // imul reg, imm
                     if (KindOf(b) != 7)
                         continue;
-                    { char byte = *p; p = buf + 1;
-                    *p = byte;
-                    tls_0.Cp = p + 1; }
+                    { char *first = buf + 1;            // the opcode byte moves to the front
+                    *first = *p; p = first;
+                    tls_0.Cp = first + 1;
                     MAKE_EA(a, a->reg->code);
-                    *p |= IMMED(b, size, 1);
+                    *first |= IMMED(b, size, 1); }
                     break;
 
                 case 0xf6:                              // imul reg, r/m, imm
@@ -1020,7 +1030,14 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     break;
 
                 case 0x276: case 0x277: case 0x278: case 0x279: case 0x27a: case 0x27b: case 0x27c: case 0x27d:     // setcc
-                case 0x27e: case 0x27f: case 0x280: case 0x281: case 0x282: case 0x283: case 0x284: case 0x285:
+                    *p |= OpcodeOf(t) - 0x276;
+                    ordinary = true;
+                    break;
+                case 0x27e: case 0x27f: case 0x280: case 0x281:                         // three arms, as with 0x476
+                    *p |= OpcodeOf(t) - 0x276;
+                    ordinary = true;
+                    break;
+                case 0x282: case 0x283: case 0x284: case 0x285:
                     *p |= OpcodeOf(t) - 0x276;
                     ordinary = true;
                     break;
