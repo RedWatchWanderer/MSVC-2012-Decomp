@@ -1282,7 +1282,7 @@ static __forceinline bool HasExcept(tagTUPSTACK *s)
     return false;
 }
 
-// @ 0x10129be0 open 82% other: every operation and every inner switch compared with the original; with a measured profile forced (c2force counts, frame align on) about 97% of the instructions are there; left are the hot or cold place of some 30 blocks, registers and stack slots
+// @ 0x10129be0 open 82% regalloc: and block order; 633 of 719 blocks have the original's instructions with choices forced; what is known, tried and left, with the forced lines: docs/handoff/10129be0/README.md
 Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cur, int nest, int emitPragma)
 {
     tagTUPSTACK *stack = *pstack;
