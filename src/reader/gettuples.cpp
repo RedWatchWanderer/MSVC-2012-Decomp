@@ -1279,13 +1279,13 @@ static __forceinline bool HasExcept(tagTUPSTACK *s)
     return false;
 }
 
-// @ 0x10129be0 open 81% other: every operation and every inner switch compared with the original; with a measured profile forced (c2force counts, frame align on) about 97% of the instructions are there; left are the hot or cold place of some 30 blocks, registers and stack slots
+// @ 0x10129be0 open 82% other: every operation and every inner switch compared with the original; with a measured profile forced (c2force counts, frame align on) about 97% of the instructions are there; left are the hot or cold place of some 30 blocks, registers and stack slots
 Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cur, int nest, int emitPragma)
 {
     tagTUPSTACK *stack = *pstack;
     // One variable each for two places: the original has one stack slot for both.
     tagTUPSTACK *popped;                                // the stack inside a switch, and the lists at the end
-    Tuple *converted;
+    Tuple *tuple;                                       // the tuple at hand; many cases share this one variable
     int done = 0;
     int calleeKind = RDR_NORMAL;                        // what the nodes before a call say about it
     tagSYMBOL *callee = 0;
@@ -1490,10 +1490,10 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         }
         case P1_BITFIELD: {
-            Tuple *width = RdrTupStackPop(&stack);
+            tuple = RdrTupStackPop(&stack);
             Tuple *start = RdrTupStackPop(&stack);
-            stack->list = width;
-            Tuple::InsertListAfter(width, start, 0);
+            stack->list = tuple;
+            Tuple::InsertListAfter(tuple, start, 0);
             if ((unsigned short)node->size)
                 stack->flags |= ENTRY_100;
             stack->flags |= ENTRY_BITFIELD;
@@ -1501,15 +1501,15 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         }
         case P1_BRTRUE:
         case P1_BRFALSE: {
-            converted = node->sym->label;
-            if (!converted)
-                converted = Tuple::MakeNewLabel(SymbolOf(node));
+            tuple = node->sym->label;
+            if (!tuple)
+                tuple = Tuple::MakeNewLabel(SymbolOf(node));
             unsigned char condition = RdrGetCondCode(&stack);
             if (node->op == P1_BRFALSE)
                 condition = TupCCInverse[condition];
             Tuple *value = RdrTopStackDst(stack, 1, g_103ea4cc);
             value->resultCondition = 0;
-            Tuple *branch = Tuple::MakeBranch(0x546, condition, converted, value, SymOf(value)->definition,
+            Tuple *branch = Tuple::MakeBranch(0x546, condition, tuple, value, SymOf(value)->definition,
                                               Tuple::InsertListAfter, stack->tail);
             bool inverted = value->inverted;
             branch->branchInverted = inverted;
@@ -1520,17 +1520,17 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         }
         case P1_GOTO: {
-            Tuple *label = node->sym->label;
-            if (!label)
-                label = MakeLabel(SymbolOf(node));
-            Push(&stack, MakeJump(label));
+            tuple = node->sym->label;
+            if (!tuple)
+                tuple = MakeLabel(SymbolOf(node));
+            Push(&stack, MakeJump(tuple));
             break;
         }
         case P1_SWITCH: {
-            Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
-            TupleType type = value->type;
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            TupleType type = tuple->type;
             Tuple *copy = Tuple::MakeTmpVar(type);
-            stack->tail = Tuple::MakeUnary(0x510, type, copy, value, Tuple::InsertListAfter, stack->tail);
+            stack->tail = Tuple::MakeUnary(0x510, type, copy, tuple, Tuple::InsertListAfter, stack->tail);
             // the statements of the switch, with a stack and a list of their own
             unsigned short line = State()->line;
             Tuple *block = Tuple::MakeBlock();
@@ -1773,20 +1773,20 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         case P1_ADD_POINTER: {
             RdrBinaryOp(&stack, 0x52c, 1);
-            converted = Op(stack->tail)->dst;
+            tuple = Op(stack->tail)->dst;
             TupleType pointer = g_103ea4b0;
-            SymOf(converted)->field_38 |= 1;
-            if (converted->type.Size() != pointer.Size()) {
-                RdrAddCvts(&converted, g_103ea4b0, &stack->tail);
+            SymOf(tuple)->field_38 |= 1;
+            if (tuple->type.Size() != pointer.Size()) {
+                RdrAddCvts(&tuple, g_103ea4b0, &stack->tail);
             } else {
-                SetType(SymOf(converted)->definition, g_103ea4b0);
-                Tuple::ChangeLeafType(converted, g_103ea4b0);
+                SetType(SymOf(tuple)->definition, g_103ea4b0);
+                Tuple::ChangeLeafType(tuple, g_103ea4b0);
             }
             break;
         }
         case P1_ADD_IF_NOT_NULL: {
-            Tuple *offset = RdrTupStackPop(&stack);
-            if ((int)ValueOf(offset)) {
+            tuple = RdrTupStackPop(&stack);
+            if ((int)ValueOf(tuple)) {
                 // x ? x + offset : 0
                 RdrTupStackPush(&stack, RdrRegenTupVal(stack));
                 SwapTop(&stack);
@@ -1796,32 +1796,32 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 tagTUPSTACK *postlist = stack->postlist;
                 stack->postlist = 0;
                 SwapTop(&stack);
-                RdrTupStackPush(&stack, offset);
+                RdrTupStackPush(&stack, tuple);
                 RdrBinaryOp(&stack, 0x52c, 0);
                 RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 0));
                 RdrQuestionOp(&stack, 0, 0, 0);
                 stack->postlist = postlist;
             } else {
-                Tuple::Free(offset);
+                Tuple::Free(tuple);
             }
             break;
         }
         case P1_SUB_BASE: {
             RdrBinaryOp(&stack, 0x52d, 1);
             if (stack->tail->opcode == 0x52d) {
-                converted = stack->tail;
-                unsigned char kind = Op(converted)->src->kind;
+                tuple = stack->tail;
+                unsigned char kind = Op(tuple)->src->kind;
                 if (kind == KIND_INTCONST)
-                    RdrRemoveBaseComp(converted);
+                    RdrRemoveBaseComp(tuple);
             }
             break;
         }
         case P1_EXCEPT_8D: {
             RdrPreHoistTuples(stack, Tuple::MakeExcept(0x573, g_103ea4bc));
-            converted = RdrTopStackDst(stack, 0, g_103ea4cc);
-            RdrAddCvts(&converted, g_103ea4bc, &stack->tail);
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            RdrAddCvts(&tuple, g_103ea4bc, &stack->tail);
             Tuple *t = Tuple::MakeExcept(0x574, g_103ea4bc);
-            Tuple::AppendSrc(t, converted);
+            Tuple::AppendSrc(t, tuple);
             AppendListCall(stack, t);
             break;
         }
@@ -1893,8 +1893,8 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 stack->tail = stack->head;
                 break;
             }
-            Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
-            if (IsShortCircuitValue(stack, value)) {
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            if (IsShortCircuitValue(stack, tuple)) {
                 // each conditional branch gets the value of its condition instead
                 Tuple *t = stack->prelist->head->next;
                 RdrTupStackPush(&stack, Tuple::MakeBlock());
@@ -1914,10 +1914,10 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                     RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 1));
                     RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 0));
                     RdrQuestionOp(&stack, 0, 0, 1);
-                    value = RdrTopStackDst(stack, 0, g_103ea4cc);
-                    AppendValueForCaller(&stack, node, value);
+                    tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+                    AppendValueForCaller(&stack, node, tuple);
                     Tuple *right;
-                    RdrTopStackMerge(&stack, &value, &right, 1);
+                    RdrTopStackMerge(&stack, &tuple, &right, 1);
                 }
                 SwapTop(&stack);
                 RdrFreePreList(stack);
@@ -1925,13 +1925,13 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 Tuple::FreeList(stack->head->next);
                 stack->tail = stack->head;
                 RdrTupStackPop(&stack);
-                value = 0;
+                tuple = 0;
             }
             RdrFreePreList(stack);
             RdrFreePostList(stack);
-            if (value) {
-                AppendValueForCaller(&stack, node, value);
-                if (value->kind == KIND_INTCONST && ValueOf(value) == 0) {
+            if (tuple) {
+                AppendValueForCaller(&stack, node, tuple);
+                if (tuple->kind == KIND_INTCONST && ValueOf(tuple) == 0) {
                     stack->tail = Tuple::MakeBranch(0x54e, 0, State()->endLabel, 0, 0, Tuple::InsertListAfter, stack->tail);
                     State()->endLabelUsed = true;
                 }
