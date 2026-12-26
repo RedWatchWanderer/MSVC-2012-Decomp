@@ -1246,9 +1246,11 @@ static __forceinline void AppendValueForCaller(tagTUPSTACK **stack, tagNODE *nod
     region->prev = (*stack)->head;
     (*stack)->tail = region;
 }
+// The tuple after this one, read again at each use as in the original.
+static __forceinline Tuple *NextOf(Tuple *t) { Tuple *&next = t->next; __assume(&next != 0); return next; }
 // The label all conditional branches of `x && y` or `x || y` go to when its value is made in a temporary: the code of
 // the prelist sets the temporary to 0 between two labels.
-static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value)
+static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value, Tuple *&first)
 {
     if (!value || !IsKind(value->kind, SYMBOL_LEAVES) || SymOf(value)->kind != 3 || SymOf(value)->definition)
         return false;
@@ -1266,7 +1268,8 @@ static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value)
     Tuple *label = clear->prev;
     if (label->kind != KIND_LABEL)
         return false;
-    for (Tuple *t = s->prelist->head->next; t; t = t->next)
+    first = s->prelist->head;
+    for (Tuple *t = first->next; t; t = t->next)
         if (IsConditional(t) && ((CodeAddrTuple *)Op(t)->src)->symbol->label != label)
             return false;
     return true;
@@ -1894,9 +1897,10 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 break;
             }
             tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
-            if (IsShortCircuitValue(stack, tuple)) {
+            Tuple *first;                               // the block at the start of the prelist
+            if (IsShortCircuitValue(stack, tuple, first)) {
                 // each conditional branch gets the value of its condition instead
-                Tuple *t = stack->prelist->head->next;
+                Tuple *t = NextOf(first);
                 RdrTupStackPush(&stack, Tuple::MakeBlock());
                 for (Tuple *next; t; t = next) {
                     next = t->next;
