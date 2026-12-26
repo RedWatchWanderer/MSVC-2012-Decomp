@@ -248,6 +248,8 @@ means:
   thread-local: `mov eax, fs:[0x2c]`, then an offset. Write `extern __declspec(thread) int tls_1073c;`. When you know
   what it is, say so in a comment.
 * strings and constants: write them, they are compared by contents.
+* a function that fills a global when the program starts (`dynamic initializer for 'x'`) has no public name. Write the
+  global with its initialiser and put the marker above it: `src/regtab/registers.cpp` is an example.
 
 A number where the original has an address fails, and so does an address where it has a number.
 
