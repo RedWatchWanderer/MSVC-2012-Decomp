@@ -309,7 +309,7 @@ static __forceinline int Second(int gs) { gs += 0x80; __assume(gs >= 0x80); retu
 
 // Writes the code of `t` to `out` and returns its length, 0 when `t` is no machine instruction. `offset` is its place in
 // the section; `fixups`: relocations are written to `data` as well.
-// @ 0x100c0f50 open 85% layout: whole body, 13012 bytes as in the original with forced lines that are not here yet (profile, block order, registers); two cold blocks differ still
+// @ 0x100c0f50 forced 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,485,36,354,44,45,46,47,48,49,50,51,52,53,54,55,56,62,63,64,57,58,59,60,61,299,300,301,302,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,173,174,175,176,260,261,109,93,94,95,96,114,115,162,163,97,98,99,100,101,102,103,104,105,106,116,117,107,108,37,38,39,40,41,42,43~,110,111,132,118,119,120,121,171,125,122,123,124,177,178,179,180,181,182,126,127,183,184,185,186,187,188,189,190,136,137,138,139,140,141,142,133,134,135,144,145,146,147,148,149,150,151,152,153,154,213,155,156,157,158,159,160,143,112,113,161,166,167,168,169,170,164,165,194,195,196,512,197,198,199,200,201,202,203,204,205,206,207,131,172,128,129,130,191,192,193,209,210,211,212,238,239,240,241,242,243,361,362,208,220,221,256,257,228,229,230,231,232,233,234,214,215,280,281,252,222,223,224,225,226,227,267,264,265,266,247,248,249,250,251,291,292,293,310,311,312,313,314,262,235,236,237,268,269,270,271,272,258,259,216,217,218,219,255,273,320,384,278,279,288,289,290,323,297,298,282,283,274,275,276,277,253,254,381,244,245,246,295,296,284,285,286,263,327,321,322,325,326,339,340,398,341,342,343,344,345,346,347,348,349,367,368,369,370,371,303,338,304,305,306,307,308,309,334,335,336,337,315,316,317,318,319,294,331,332,287,355,363,353~,396,397~,350,351,352,365,366,394,395,328,329,330,324,359,360,356,357,358,392,393,424,333,413,414,372,373,374,364,409,380,410,411,412,378,379,375,386,376,377,388,389,390,405,406,382,383,661,400,391,407,408,415,416,417,387,402,403,404,425,418,419,420,421,422,423,385,399,401,426,427/428,429,430,431,432,433,434,435,436,437,438,439,440,441,442,443,444,445,446,447,448,449,450,463,464,465,466,451,452,453,454,455,456,457,458,459,460,461,462,467,468,469,470,471,472,473,474,475,476,477,478,479,480,481,482,483,484~,486,487,488,489,490,491,492,493,494,495,496,497,498,499,500,501,502,503,504,505,506,507,508,509,510,511,567,513,514,515,516,517,518,519,520,521,522,523,524,525,526,527,528,529,530,531,532,533,534,535,536,537,538,539,540,541,542,543,544,587,588,589,545,546,547,548,549,550,551,552,553,554,555,556,557,558,559,560,561,562,563,564,565,566,568,569,570,571,572,573,574,575,576,577,578,579,580,581,582,583,584,585,586,590,591,592,593,594,595,596,597,598,599,600,601,602,603,604,605,606,607,608,609,610,611,612,613,614,615,616,617,618,619,620,621,622,623,624,625,626,627,628,629,630,631,632,633,634,635,636,637,638,639,640,641,643,644,645,642,646,647,648,649,650,651,652,653,654,655,656,657,658,659,660,664,662,663,690,665,666,667,669,670,671,672,673,674,675,676,677,678,679,680,681,682,683,684,685,686,687,688,689,668,691,692,693,694,695,696,697,698,699,700,701,702,703,704,705,706,707,708,709,710,711,712,713,714,715,716,717,718,719,720,721,722,723,724,725; lines docs/forced/100c0f50.txt
 int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *section, DATABUF *data)
 {
     char buf[0x40];                                 // rex at 0, the code from 1 on
@@ -422,7 +422,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
         case 0x415: case 0x416:
             w = b->type.Size() == 8;
             break;
-        case 0x476:                             // four arms with one body: their number shows in the order of the stack slots
+        case 0x476:                             // four arms with one body give the original's order of the stack slots; which cases stand in which arm is a guess
             c = 0;
             n--;
             break;
@@ -591,7 +591,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
     }
 
     // The forms of the instruction, one after another: the opcode and the operands are written in the first one that fits.
-    // `continue`: the form does not fit. `rest` tells what is left to write after the switch: 1 a ModRM byte with the operands a and b,
+    // `continue`: the form does not fit. `rest` is what is left to write after the switch: 1 a ModRM byte with the operands a and b,
     char opcode;                                    // not set for a 3DNow instruction, in the original neither
     int rest;                                       // 2 the operand and the count of a shift, 0 nothing
     // A 3DNow instruction (0f 0f above; its opcode byte comes behind the operands) enters this loop in its middle, behind
@@ -790,9 +790,9 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     }
                     break;
 
-                case 0x54: case 0x121: case 0x2b2: case 0x4ea: case 0x4eb: case 0x4ed: case 0x4ee:  // cmpxchg, xadd
-                    ;                                   // the original's jump table has two targets for this one body
-                case 0x122: case 0x123: case 0x124: case 0x125: case 0x126:
+                case 0x54: case 0x121: case 0x126:                                          // cmpxchg, xadd
+                case 0x2b2:
+                case 0x4ea: case 0x4eb: case 0x4ed: case 0x4ee:
                     MAKE_EA(a, b->reg->code);
                     if (size != 1)
                         *p |= 1;
@@ -929,8 +929,11 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     rest = 1;
                     break;
 
-                case 0x142: case 0x143:                 // movdqa, movdqu
-                    if (!IS_SSE(a))
+                case 0x142: case 0x143:                 // movdqa, movdqu; the bit is set in two places, as in the original
+                    if (KindOf(a) == 1) {
+                        if (!IN_RANGE(a, 0x90, 0x15f))
+                            *p |= 0x10;
+                    } else
                         *p |= 0x10;
                     rest = 1;
                     break;
@@ -1052,7 +1055,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     *p |= OpcodeOf(t) - 0x276;
                     rest = 1;
                     break;
-                case 0x27e: case 0x27f: case 0x280: case 0x281:                         // three arms, as with 0x476
+                case 0x27e: case 0x27f: case 0x280: case 0x281:                         // three arms, as with 0x476; the split is a guess as well
                     *p |= OpcodeOf(t) - 0x276;
                     rest = 1;
                     break;
@@ -1081,7 +1084,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     break;
 
                 case 0x4f3: case 0x4f4:                 // xend, xtest: no operands
-                    rest = 0; break;        // false already; the store decides which jumps share a block at the end
+                    rest = 0; break;        // 0 already; the store decides which jumps share a block at the end
 
                 default:
                     __assume(0);
@@ -1137,7 +1140,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     { Tuple *first = t->src; IMMED(first->next, 1, 0); }
                     break;
 
-                case 0x1c8:                             // pinsrw
+                case 0x1c8:                             // pinsrw; apart from the next arm, a guess that keeps the original's two block ends
                     MAKE_EA(b, a->reg->code);
                     { Tuple *second = t->src->next; IMMED(second->next, 1, 0); }
                     break;
@@ -1242,7 +1245,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 break;
 
             case 0x12:                                  // shifts and rotates
-                rest = 2;
+                rest = 2;                               // behind the switch: read off the order of the blocks, a guess
                 break;
             case 0x13:                                  // r/m with an opcode extension
                 MAKE_EA(a, EXTENSION);
