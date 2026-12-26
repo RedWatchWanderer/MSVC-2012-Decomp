@@ -414,13 +414,13 @@ struct ReaderState {                                    // offsets and names cou
 // ComputeAddressTaken (0x1010be60) counts them, and it then calls the function too big. Under a profile c2 keeps only the
 // address of the thread's slot from there on and loads the block again at each use, as the original does. With one
 // accessor the count is about 8,500, and the block's address stays in a register.
-struct ThreadBlock { int field_0, field_4; ReaderState state; };
-extern __declspec(thread) ThreadBlock tls_0;
-static __forceinline ThreadBlock *Block() { ThreadBlock *block = &tls_0; __assume(block != 0); return block; }
+struct ThreadBlock { ReaderState state; };
+extern __declspec(thread) ThreadBlock tls_8;
+static __forceinline ThreadBlock *Block() { ThreadBlock *block = &tls_8; __assume(block != 0); return block; }
 static __forceinline ReaderState *State() { ThreadBlock *block = Block(); __assume(block != 0); ReaderState *state = &block->state; __assume(state != 0); return state; }
 // The module at work. The original reads it straight from the block in the helpers for types, and through State()
 // in the cases themselves.
-static __forceinline tagMOD *Module() { return tls_0.state.module; }
+static __forceinline tagMOD *Module() { return tls_8.state.module; }
 
 
 class ValidateNoWorkerWrite {};
@@ -1112,7 +1112,7 @@ static __forceinline Tuple *Result(Tuple *t) { return IsKind(t->kind, LEAVES) ? 
 // The module, read again: the original does not keep it from the test for rich types.
 static __forceinline tagMOD *ModuleAgain()
 {
-    tagMOD *&module = tls_0.state.module;
+    tagMOD *&module = tls_8.state.module;
     __assume(&module != 0);
     return module;
 }
@@ -2010,7 +2010,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 t->field_24 = 1;
                 Tuple::InsertListAfter(cur, t, 0);
                 cur = t;
-                tls_0.state.statementScope = 0;
+                tls_8.state.statementScope = 0;
             }
         } else if (done) {
             break;
