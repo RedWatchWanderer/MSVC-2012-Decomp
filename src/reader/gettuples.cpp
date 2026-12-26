@@ -1191,16 +1191,15 @@ static __forceinline void SetRichTypeInline(tagTUPSTACK *s, tagNODE *node)
 // Tells the call graph about a conversion between types that a virtual call may go through.
 static __forceinline void RecordUnsafeCast(tagFUNC *func, tagNODE *node)
 {
-    ThreadBlock *block = &tls_0;                        // fetched once, as in the original
-    if (!block->state.module->hasRichTypes)
+    if (!ModuleAgain()->hasRichTypes)
         return;
     int local = 0;
     tagNODE *from = node->tree->left->node;
     int op = from->op;
     if (op == P1_NAME_VALUE && from->sym && from->sym->kind == 1 && from->sym->Access() == 3)
         local = 1;
-    tagRICHTYPE *target = TypeSystem::GetType(block->state.module, node->typeId);
-    tagRICHTYPE *source = TypeSystem::GetType(block->state.module, from->typeId);
+    tagRICHTYPE *target = TypeSystem::GetType(ModuleAgain(), node->typeId);
+    tagRICHTYPE *source = TypeSystem::GetType(Module(), from->typeId);
     if ((op == P1_NAME || op == P1_NAME_BA) && !source && TypeSystem::SymbolRichTypesPopulated && from->sym)
         source = from->sym->richType;
     if (source && target)
