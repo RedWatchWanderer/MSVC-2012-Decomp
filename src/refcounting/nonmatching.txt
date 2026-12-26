@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-10098f30  open  94% regalloc: different argument spills and tree walk registers, with the result-use and copy paths kept hot

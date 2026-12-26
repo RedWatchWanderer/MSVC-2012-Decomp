@@ -3,7 +3,12 @@ struct tagBV;
 class ValidateNoWorkerWrite;
 template<class T, class V> class AccessControlled { public: T value; };
 extern AccessControlled<int, ValidateNoWorkerWrite> FWvmSafe;
-extern __declspec(thread) int tls_dcf4;
+
+struct TLSSTATE {
+    char field_0[0xdcec];
+    int field_dcec;                         // tls_dcf4
+};
+extern __declspec(thread) TLSSTATE tls_8;
 
 class TupleType {
 public:
@@ -50,21 +55,23 @@ public:
 void SbvSetBit(tagBV *, unsigned long);
 tagSYM *SymMakeEquiv(tagSYM *, TupleType, unsigned long, long);
 
-// @ 0x101b41a0 open 92% layout: all forwarding and overlap checks lie in the cold section
+// @ 0x101b41a0 forced 0,27,28/1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26; conv ?Remove@Tuple@@SIXPAV1@H@Z dead=1; reg t449 ecx
 int WvmTryMBCopyProp(Tuple *t, tagBV *bv, int pass)
 {
+    TLSSTATE *state = &tls_8;
+    __assume(state != 0);                   // keeps the tls_8 base address as a value of its own
     Tuple *src = t->src;
     Tuple *dst = t->dst;
-    if (!tls_dcf4 || FWvmSafe.value || src->kind != 2 || dst->kind != 2)
+    if (!state->field_dcec || FWvmSafe.value || src->kind != 2 || dst->kind != 2)
         return 0;
 
-    Tuple *prev = t->prev;
     tagSYM *to = dst->sym;
+    Tuple *prev = t->prev;
     tagSYM *from = src->sym;
     if (!(prev->flags & 1) || !prev->dst || prev->dst->kind != 2)
         return 0;
     tagSYM *def = prev->dst->sym;
-    TupleType type = def->type;
+    const TupleType &type = def->type;
     if (type.BaseType() == 6 || type.BaseType() == 7)
         return 0;
     long size = def->size;

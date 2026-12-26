@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-101b41a0  open  92% layout: all forwarding and overlap checks lie in the cold section

@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-100b00b0  open  89% regalloc: written branch by branch from the original. Left: the 8-aligned frame (frame align on applies); t in edi and next in ebx (reg refuses both, other values hold them); and, probably from the profile, 0x13b tested before the switch, FWvmSafe compared with 0 and not with a register, a second epilogue. counts entry=1000 fill gave 90% and still another code size; fit found no register line

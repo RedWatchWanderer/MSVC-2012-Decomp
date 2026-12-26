@@ -1,0 +1,91 @@
+# MscClean (src/misc/clean.cpp, 0x1013fa90): NOT PROVEN. The function is open; these are the lines so far, for whoever goes on.
+#
+# With them, and with the block order below in the marker, the text on main (26 December 2026) has the original's size
+# (6132 bytes) and block order; 139 bytes differ. The cause: `g` is loaded at the start of the block at 1013fd00, the
+# original loads it at its end (1013fd06), and so 101407db has a load of its own here. The rest that differs is the shift of
+# three bytes behind it and one padding.
+#
+# The block order, for the marker (`forced ORDER; lines docs/forced/1013fa90.txt`):
+# 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,153,367,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,382,67,68,69,70,71,89,72,73,74,75,76,77,78,79,80,81,82,83,84,108,109,185,186,187,188,280,282,34,35,36,37,243,244,118,119,120,121,90,91,92,93,94,134,135,136,137,117,85,86,132,133,167,95,96,97,126,127,128,98,99,100,101,102,103,104,200,105,106,107,87,88,122,123,124,125,248,249,283,146,147,149,150,151,152,138,139,140,141,142,143,110,111,112,113,114,115,116,266,267,268,269,270,271,272,273,274,303,157,158,197,198,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,254,255,256,257,258,259,233,129,130,131,154,155,156,144,145,165,166,205,206,207,148,324,325,346,347,348,349,350,351,352,353,354,355,356,211,212,250,251,275,276,287,289,290,291,294,295,296,314,306,315,308,309,310,311,312,313,429,431,433,388,389,390,391,392,436,438,440,393,394,395,159,160,161,162,163,164,252,253,279,199~,168,169,170,204,189,190,191,217,213,214,215,216,192,180,181,182,183,184,193,235,236,171,172,173,174,175,176,345,177,178,179,237,238,239,240,241,242,208,209,210,194,195,196,277,278,362,246,297,298,299,300,201,202,203,247,234,245,261,262,263,264,265,260,301,302,288,281,284,285,286,304,292,293,435,396,357,358,359,360,428,434,316,317,318,363,364,365,366,320,321,322,323,368,369,370,371,372,326,327,328,329,330,331,332,333,334,335,336,373,374,375,376,377,432,439,337,338,339,378,379,380,381,341,342,343,344,383,384,385,386,387,397,398,437,430,361,319,305,307,340/399,400,401,402,403,404,405,406,407,408,409,410,411,412,413,414,415,416,417,418,419,420,421,422,423,424,425,426,427,441,442,443,444,445,446,447,448,449,450,451,452,453,454,455,456,457,458,459,460,461,462,463,464,465,466,467,468,469,470,471,472,473,474,475,476,477,478
+#
+# The counts started from a recording made in the original c2.dll while it compiled ordinary C++. Some were then CHOSEN:
+#  - `v@1` of the source operand's kind is 94 higher for kind 2: without it, or another small raise, c2 does not lay the blocks
+#    as with a profile. Why is not known.
+#  - 24000 turns of the loop over a group's members are taken out (28476 were measured; 21000 are not enough). With
+#    `uses = g->uses` read in every turn the measured turns come close, so this number may not be needed.
+#  - branches of the original's cold part that the recording did not reach, or that had to go the other way for the block order.
+# So no single number here is to be taken as measured.
+#
+# What was tried for the reload, without success:
+#  - g, member, nextMember, prevMember, the opcode, the count, dst and the kinds: read through a local reference, through
+#    accessors that return a value or a reference, twice under two names (about 128 texts); values taken out of the loop (68)
+#  - a copy of g: joined away before the registers are given out
+#  - a second variable for the group behind the loop, set in both arms that keep g: the end of the loop is then the
+#    original's, but only while g has the wrong register (ebx or edi); with g in ecx the load is back at the block's start
+#  - the loop as do-while, with break, with its tail inside; other weights for its branches; `order` lines
+#  - two texts load g at the right place with g in ecx, but both leave code that the original does not have: t->dst kept in
+#    ecx (`recalc off`), and `uses` read in the condition
+# Our reading of NColBestCoverage (src/ncolor/bestcoverage.cpp): g stays in ecx through the loop's head because ecx is free at
+# the end of the loop's last block (1013fd10). Something should hold ecx there when g gets its register, and leave no code.
+#
+conv ?Remove@Tuple@@SIXPAV1@H@Z dead=1
+conv ?MdmFixOpcodeForMemToReg@@YIXPAVTuple@@0@Z dead=1
+conv ?MdmCanReplaceOperandWithReg@@YIHPAVTuple@@0PAUtagSYM@@@Z dead=2
+spill ?MscClean@@YIXPAUtagFUNC@@@Z _bestDef$1
+spill ?MscClean@@YIXPAUtagFUNC@@@Z _bestGroup$1
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _dst$1#2 78
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _def$1#4 145
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _g$1#3 146
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _g$1#2 184
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _def$2 197
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _reg$2 198
+reg ?MscClean@@YIXPAUtagFUNC@@@Z t3701#1 eax
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _leaf$1#1 ecx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z t3906#1 ecx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z t3910#1 edx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _best$1#1 edx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z t3789#1 edx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _p$1#1 ecx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _prevGroup$1#1 ebx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _kind$1#6 al
+spill ?MscClean@@YIXPAUtagFUNC@@@Z _base$1#6
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _nextGroup$1#1 eax
+reg ?MscClean@@YIXPAUtagFUNC@@@Z _nextGroup$1#2 eax
+prio ?MscClean@@YIXPAUtagFUNC@@@Z _next$1 232
+prio ?MscClean@@YIXPAUtagFUNC@@@Z t3924 233
+reg ?MscClean@@YIXPAUtagFUNC@@@Z s4409#1 ebx
+reg ?MscClean@@YIXPAUtagFUNC@@@Z s4403#1 ebx
+counts ?MscClean@@YIXPAUtagFUNC@@@Z entry=5231 fill @9=5231 @10=137279 @11=0 @12=5231 @25=35632 @26=106878 @37=100654 @38=41856 @41=20000 @42=21856 @45=30875 @46=10981 @49=5775 @50=5206 @57=2372 @58=98282 @61=201 @62=98081 @65=0 @66=98081 @69=98081 @70=0 @73=1164 @74=1409 @77=1311 @78=98 @81=97 @82=1 @93=100630 @94=23 @101=87762 @102=12868 @109=9534 @110=3334 @117=0 @118=3334 @121=801 @122=2533 @129=2532 @130=1 @141=87762 @142=12867 @149=3333 @150=9534 @153=718 @154=8816 @157=0 @158=8816 @161=8667 @162=149 @169=15 @170=134 @173=0 @174=134 @181=0 @182=134 @185=0 @186=134 @189=4 @190=130 @197=120 @198=10 @209=65207 @210=35412 @217=25196 @218=10216 @225=11768 @226=13428 @237=1365 @238=10403 @241=10386 @242=17 @249=44061 @250=56541 @257=56364 @258=177 @265=100422 @266=3 @269=89697 @270=10725 @273=10064 @274=661 @281=65171 @282=24526 @285=10116 @286=14410 @289=12100 @290=2310 @293=1159 @294=1151 @297=13122 @298=129 @305=11182 @306=1940 @313=72355 @314=4091 @317=1432 @318=2659 @325=2342 @326=317 @341=62235 @342=10120 @345=1423 @346=8697 @349=7859 @350=838 @353=0 @354=838 @357=8487 @358=210
+counts ?HasOpcode595@@YIHPAUtagFUNC@@@Z entry=5231 fill @9=0 @10=0 @11=1 @12=5230 @13=0 @14=5230
+counts ??$IsCondBranch@$0A@@@YI_NPAVTuple@@@Z entry=12868 fill @1=4052 @2=8816 @5=718 @6=3334 @9=3334 @10=0 @13=0 @14=0 @17=0 @18=0 @21=0 @22=0 @25=0 @26=0 @29=0 @30=0
+counts ??$IsCondBranch@$00@@YI_NPAVTuple@@@Z entry=12867 fill @1=4051 @2=8816 @5=718 @6=3333 @9=3333 @10=0 @13=0 @14=0 @17=0 @18=0 @21=0 @22=0 @25=0 @26=0 @29=0 @30=0
+counts ??$IsCondBranch@$01@@YI_NPAVTuple@@@Z entry=149 fill @1=138 @2=11 @5=4 @6=134 @9=134 @10=0 @13=0 @14=0 @17=0 @18=0 @21=0 @22=0 @25=0 @26=0 @29=0 @30=0
+counts ??$IsTupCopy@$0A@@@YIHPAVTuple@@K@Z entry=100619 fill @13=0 @14=4 @25=4 @26=0 @33=0 @34=2576 v@1=1:44266,2:32543,4:293,11:727,12:4,14:2572,21:12263,39:7951
+counts ??$IsVectorType@$0A@@@YIHABVTupleType@@@Z entry=4 fill @5=1 @6=3 @13=1 @14=2 @21=1 @22=1 @29=1 @30=0 @37=0 @38=0 @45=1 @46=0 @53=0 @54=0 @61=0 @62=1 @69=1 @70=0
+counts ?ReplaceSource@@YI_NPAVTuple@@PAUtagSYM@@AAPAU2@AAPAV1@@Z entry=56541 fill @1=56194 @2=58695 @3=170 @4=56371 @13=48455 @14=21151 @17=17635 @18=3516 @21=195 @22=3321 @33=1454 @34=1867 @41=1787 @42=80 @57=14 @58=66 @65=44 @66=22 @69=0 @70=22 @73=22 @74=0 @77=1 @78=9 @81=1 @82=1 @89=29 @90=11321 @93=11321 @94=0 @97=11312 @98=6782 @99=0 @100=11321 @101=12035 @102=537 @103=6059 @104=12044 @109=12572 @110=9 @113=18094 @114=9 @117=11312 @118=9 @141=791 @142=793 @143=0 @144=791 @145=1182 @146=198 @147=402 @148=1182 @153=1380 @154=0 @161=0 @162=0 @165=1584 @166=0 @169=791 @170=0 @185=7451 @186=3251 @187=0 @188=7836 @189=6125 @190=291 @191=4577 @192=6510 @197=5255 @198=1546 @205=385 @206=1161 @209=10702 @210=385 @213=7451 @214=385 @221=297 @222=88 v@1=2:69700,4:5675,6:791,7:21884,8:5675,10:7836,11:3599 vflags@1=2
+counts ?FindGroup@@YIPAUtagSYM@@PAU1@0@Z entry=69606 fill @1=48455 @2=30346 @3=0 @4=69606 @5=78801 @6=28346 @7=0 @8=99952 @9=107147 @10=21151
+counts ?CanReadFromGroup@@YI_NPAVTuple@@00PAUtagSYM@@@Z entry=12581 fill @5=14 @6=12567 @17=14 @18=0 @29=0 @30=14 @37=5 @38=9 @45=9 @46=0
+counts ?CanReplaceMem@@YIHPAVTuple@@00PAUtagSYM@@@Z entry=12581 fill @5=11359 @6=1222 @13=771 @14=451 @21=13 @22=438 @33=2415 @34=8944 @41=1514 @42=7430 @45=48 @46=1466 @53=0 @54=1466 @61=1459 @62=7 @69=3 @70=4
+counts ?SameSym@@YI_NPAUtagSYM@@PAVTuple@@@Z entry=451 fill @5=0 @6=451 @13=318 @14=133 @21=120 @22=13
+counts ?SameField38@@YI_NPAVTuple@@0@Z entry=8944 fill @5=0 @6=8944 @9=1 @10=0
+counts ?CompatibleTypes@@YI_NABVTupleType@@0PAUtagSYM@@G@Z entry=2 fill @5=1 @6=1 @13=1 @14=1 @17=9 @18=0 @49=9 @50=0 @53=1 @54=8 @57=0 @58=1
+counts ??$IsVectorType@$00@@YIHABVTupleType@@@Z entry=9 fill @5=1 @6=8 @13=1 @14=7 @21=1 @22=6 @29=5 @30=1 @37=1 @38=0 @45=4 @46=1 @53=1 @54=0 @61=3 @62=1 @69=1 @70=0
+counts ?AddrOf@@YIHPAVTuple@@@Z entry=1380 fill @5=0 @6=1380
+counts ?SameImmed@@YI_NPAVTuple@@0@Z entry=1546 fill @5=0 @6=1546 @17=1161 @18=385
+counts ?RemoveWritten@@YI_NPAVTuple@@AAPAUtagSYM@@H1AAPAV1@@Z entry=100425 fill @1=56361 @2=53102 @3=44061 @4=56364 @13=109463 @14=3
+counts ?RemoveChangedUses@@YIXPAVTuple@@PAUtagSYM@@@Z entry=109466 fill @1=82525 @2=3228 @3=26941 @4=82525 @9=11288 @10=74465 @17=37 @18=74428 @21=59160 @22=5410 @23=7210 @24=67218 @29=64570 @30=8058 @33=8058 @34=77695 @37=7820 @38=238 @41=124 @42=7820
+counts ?OpndNotValid@@YIHPAVTuple@@0@Z entry=72628 fill @5=61873 @6=10755 @17=29055 @18=32818 @25=511 @26=32307 @29=0 @30=32307 @33=30615 @34=1692 @37=30425 @38=701 @41=616 @42=85
+counts ?RemoveWrittenRegs@@YI_NPAVTuple@@PAUtagSYM@@AAPAU2@12H2AAPAV1@@Z entry=109466 fill @1=102042 @2=4476 @3=0 @4=109466 @5=0 @6=113942 @9=2300 @10=111642 @13=59226 @14=28937 @15=17231 @16=96711 @17=22877 @18=102771 @25=88163 @26=14608 @29=99334 @30=14608 @33=6860 @34=7748 @41=7745 @42=3 @45=2 @46=1 @53=0 @54=1 @61=0 @62=1 @65=0 @66=1 @69=0 @70=1 @77=0 @78=1 @81=0 @82=1 @85=0 @86=1 @93=0 @94=1 @101=11794 @102=2811 @105=7421 @106=4373 @109=3705 @110=668 @113=6797 @114=624 @117=69541 @118=32501 @121=20337 @122=12164 @125=11102 @126=1062 @129=11638 @130=526 @133=469 @134=57
+counts ?Writes@@YI_NPAVTuple@@PAUtagSYM@@@Z entry=102771 fill @1=33676 @2=69095 @5=61283 @6=7812 @13=7765 @14=47 @17=84370 @18=10636 @25=6843 @26=3793
+counts ?Overlaps@@YI_NPAVTuple@@PAUtagSYM@@@Z entry=7812 fill @5=6063 @6=1749 @13=47 @14=1702 @25=1702 @26=0
+counts ??$IsCondBranch@$02@@YI_NPAVTuple@@@Z entry=1 fill @1=1 @2=0 @5=0 @6=1 @9=1 @10=0 @13=0 @14=0 @17=0 @18=0 @21=0 @22=0 @25=0 @26=0 @29=0 @30=0
+counts ??$IsCondBranch@$03@@YI_NPAVTuple@@@Z entry=1 fill @1=0 @2=1 @5=0 @6=0 @9=1 @10=9 @13=1 @14=1 @17=1 @18=9 @21=1 @22=9 @25=1 @26=9 @29=1 @30=9
+counts ??$IsTupCopy@$00@@YIHPAVTuple@@K@Z entry=89697 fill @13=0 @14=4 @25=4 @26=0 @33=0 @34=2479 v@1=1:44232,2:21995,4:52,11:727,12:4,14:2475,21:12261,39:7951
+counts ?LoadsImmed@@YI_NPAVTuple@@PAUtagSYM@@HAAPAV1@AAPAU2@@Z entry=76446 fill @1=66353 @2=10093 @5=7534 @6=2559 @9=1423 @10=1136 @13=0 @14=1136 @17=0 @18=1136 @25=197 @26=939 @29=122 @30=817 @41=89 @42=728 @53=72355 @54=3363
+counts ?IsUsedSoon@@YI_NPAVTuple@@PAUtagSYM@@@Z entry=817 fill @1=405 @2=412 @5=22 @6=352 @7=0 @8=412 @13=20 @14=744 @17=245 @18=499 @21=463 @22=36 @29=374 @30=89
+counts ?ShortenLoad@@YIXPAVTuple@@KPAUtagSYM@@H@Z entry=728 fill @1=726 @2=2 @9=1 @10=1 @13=330 @14=199 @15=397 @16=330 @17=360 @18=42 @19=169 @20=360 @21=223 @22=179 @29=1 @30=178 @33=199 @34=131
+counts ?WritesStackPointer@@YI_NPAVTuple@@K@Z entry=2 fill @1=0 @2=2 @9=0 @10=2 @17=1 @18=1
+counts ?IsInGroups@@YI_NPAUtagSYM@@PAVTuple@@@Z entry=2659 fill @1=873 @2=697 @3=1469 @4=1190 @5=837 @6=91 @7=733 @8=1154 @9=928 @10=317 @13=1570 @14=317
+counts ??$IsTupCopy@$01@@YIHPAVTuple@@K@Z entry=72355 fill @13=0 @14=4 @25=4 @26=0 @33=0 @34=1168 v@1=1:43936,2:8932,4:20,11:727,12:4,14:1164,21:9621,39:7951
+order ?MscClean@@YIXPAUtagFUNC@@@Z 57 3 < 2
+order ?MscClean@@YIXPAUtagFUNC@@@Z 145 1 < 2

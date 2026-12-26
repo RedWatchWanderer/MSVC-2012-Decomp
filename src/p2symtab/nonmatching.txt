@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-10124930  open  88% other: the whole body; run side by side with the original on about 4700 random streams, which reach every instruction a record can reach, it made the same calls, stores and results. Left: registers and stack slots, block order, byte reads widened or not, and arguments the callees do not read (their values here are guesses)

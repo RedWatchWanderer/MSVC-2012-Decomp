@@ -1,4 +1,4 @@
-// build: /O2 /EHs-c- /GS /Zc:wchar_t-
+// build: ltcg /O2 /Ob1 /EHs-c- /GS /Zc:wchar_t-
 // read_pragma_info (p2pragma.obj): reads the operands of a pragma from the IL. A string for each pragma says how: one
 // character for each operand.
 extern "C" void *__cdecl memcpy(void *, const void *, unsigned);
@@ -45,27 +45,38 @@ struct tagNODE {
 class ValidateNoWorkerWrite;
 template<class T, class Policy> class AccessControlled { public: T value; };
 extern AccessControlled<int, ValidateNoWorkerWrite> LinenumbersAre32bit, DeferredDiagnosticPragma;
+// The link of this one file puts the thread state at 0x90: the padding brings the members to the original's offsets.
 struct ThreadState {
-    char field_0[0x850];
+    char field_90[0x850 - 0x90];
     tagMOD *module;             // 0x850
     char field_854[0x1004];
     char string[0xc46c];        // 0x1858
     char *fileName;             // 0xdcc4
 };
-extern __declspec(thread) ThreadState tls_0;
+extern __declspec(thread) ThreadState tls_90;
+struct pool_header {
+    void *blocks;
+    char *next;
+    unsigned left;
+    char *spare;
+    unsigned spareLeft;
+};
+extern pool_header g_pools[47];
 
 extern const IL_INFO Pragma_attrs[];
 enum { WARNINGS = 631 };
 extern const int UTC_KNOWN_WARNINGS[WARNINGS];
-extern const unsigned short g_10018810[];
+extern const unsigned short g_10018810[], g_1001a6b8[];
 __declspec(noreturn) void assert(const unsigned short *, int);
-char *getmem(unsigned, unsigned);
-short shread(tagILMAP *);
-long loread(tagILMAP *);
-unsigned long keyread(tagILMAP *);
-short lsread(tagILMAP *, char *, int);
 void read_comment(tagILMAP *, int);
-int ReadWarningInfo(tagILMAP *, warning_struct *, int);
+
+// The address with the assumption the original makes about it: such a read does not share its address with the others.
+static __forceinline ThreadState *GetState()
+{
+    ThreadState *state = &tls_90;
+    __assume(state != 0);
+    return state;
+}
 
 static __forceinline char cread(tagILMAP *map) { return *map->cur++; }
 
@@ -122,6 +133,71 @@ static __forceinline int IsKnownWarning(int code)
     return 0;
 }
 
+// The callees up to ReadWarningInfo have their bodies here, as calls (noinline): the whole-program link looks at which
+// arguments they read and what they write. All but getmem say what their matched
+// texts say (src/ioin, warning_info.cpp).
+__declspec(noinline) long loread(tagILMAP *map) { return ReadLong(map); }
+__declspec(noinline) unsigned long keyread(tagILMAP *map) { return ReadKey(map); }
+__declspec(noinline) short shread(tagILMAP *map) { return ReadShort(map); }
+__declspec(noinline) short lsread(tagILMAP *map, char *buf, int)
+{
+    short n = shread(map);
+    int m = n;
+    if (m > 0x1020)
+        assert(g_1001a6b8, 0x161);
+    for (short i = 0; i < m; ++i) {
+        char c = *map->cur;
+        ++map->cur;
+        *buf = c;
+        ++buf;
+    }
+    return n;
+}
+
+// Simplified: only the two quick ways of the real getmem (src/memallo/getmem.cpp), not the one that takes a new block;
+// the real one also has its pools in the thread state. Tried with the whole real body and with none: the link then does
+// not join the ends of cases 0xc, 0x17 and 0x1e, which the original does.
+__declspec(noinline) char *getmem(unsigned pool, unsigned size)
+{
+    pool_header *h = &g_pools[pool];
+    size = (size + 7) & ~7u;
+    if (size <= h->spareLeft) {
+        char *p = h->spare;
+        h->spare = p + size;
+        h->spareLeft -= size;
+        return p;
+    }
+    if (size <= h->left) {
+        char *p = h->next;
+        h->next = p + size;
+        h->left -= size;
+        return p;
+    }
+    return 0;
+}
+__declspec(noinline) int __cdecl is_known_warning(int code) { return IsKnownWarning(code); }
+__declspec(noinline) int ReadWarningInfo(tagILMAP *map, warning_struct *out, int)
+{
+    int count = 1;
+    while (count < WARNINGS) {
+        out->code = shread(map);
+        if (out->code == -1)
+            return count;
+        int code = out->code;
+        if (code < 700)
+            code += 700;
+        if (is_known_warning(code)) {
+            out->level = cread(map);
+            ++out;
+            if (++count >= WARNINGS)
+                assert(g_10018810, 0xc5);
+        } else {
+            ++map->cur;
+        }
+    }
+    return count;
+}
+
 // Warnings by level: the level, the first number and the distances to the next ones, up to a zero; level 15 ends the list.
 static __forceinline int ReadWarningsByLevel(tagILMAP *map, warning_struct *out)
 {
@@ -149,13 +225,14 @@ static __forceinline int ReadWarningsByLevel(tagILMAP *map, warning_struct *out)
 
 static __forceinline SsrFile *FindFile(unsigned long key)
 {
-    SsrFile *file = tls_0.module->files[key % 127];
+    unsigned long slot = key % 127;
+    SsrFile *file = tls_90.module->files[slot];
     while (file->key != key)
         file = file->next;
     return file;
 }
 
-// @ 0x101278c0 open 94% regalloc: the source is whole, the profile decides the rest. With frame align pad, the last argument of lsread and ReadWarningInfo dead (conv dead=2) and counts entry=100000 L4=100/1 L6=1/1000 L9=1/1000 L65=100/1 L80=1/100 switch@L9=0:5,1:1000,3:5,9:20000,10:5000,11:5,12:5000,15:30,18:1,19:30,20:5,97:5000,104:1000,default:0 fill, and counts lines of their own for the inlined readers (ReadWarningsByLevel L89=10/1 L95=1000/1 L103=1/0, IsKnownWarning L110=1/100 L112=1000/1 L114=0/1, ReadKey L113=10/1 L91=1000/1, ReadLong L89=1/100, ReadShort L89=0/1, FindFile L88=100/1), map is in esi, node in ebx and nearly every instruction agrees. Left: out and count of the warnings loop swap ebx and edi, the thread block of case 's' is in edx, the string case shares the memcpy of the others, sub eax, 0xb for add eax, -0xb, slots and block order
+// @ 0x101278c0 forced 0,1,2,3,4,5,6,7,8,9,10,34,42,36,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,37,43,39,41,33,40~,38,44/45,46,47,35,48,49,50,51,52,13,54,55,53,56,57,58,59,60,61; lines docs/forced/101278c0.txt
 void read_pragma_info(tagILMAP *map, tagNODE *node)
 {
     warning_struct warnings[WARNINGS];
@@ -164,55 +241,49 @@ void read_pragma_info(tagILMAP *map, tagNODE *node)
         return;
     for (; *operand; operand++) {
         int kind = *operand;
-        // The original compares with 'l' first and has it in the jump table too: its profile found it most often.
-        if (kind != 'l') switch (kind) {
-        case 0x14:
-            node->number = ReadLong(map);
-            continue;
-        case 0x1f:
-            node->number = loread(map);
-            continue;
-        case 0x15:
-            node->number = ReadShort(map);
-            continue;
-        case 0x1d:
-            if (!DeferredDiagnosticPragma.value)
-                assert(g_10018810, 0x9c);
-            node->number = shread(map);
-            continue;
-        case 0xe:
-            node->shortNumber = shread(map);
-            continue;
+        switch (kind) {
         case 0xb: {
             char comment = cread(map);
             read_comment(map, comment);
-            continue;
+            break;
         }
         case 0xc: {
-            int length = lsread(map, tls_0.string, 0x1000);
+            int length = lsread(map, tls_90.string, 0x1000);
             node->string = getmem(0, length + 1);
-            tls_0.string[length] = 0;
-            memcpy(node->string, tls_0.string, length + 1);
-            continue;
+            tls_90.string[length] = 0;
+            memcpy(node->string, tls_90.string, length + 1);
+            break;
         }
+        case 0xd:
+            assert(g_10018810, 0x56);
+        case 0xe:
+            node->shortNumber = shread(map);
+            break;
+        case 'l':               // a line number: 16 bits, or as case 0x14
+            if (!LinenumbersAre32bit.value) {
+                node->number = (unsigned short)shread(map);
+                break;
+            }
+        case 0x14:
+            node->number = ReadLong(map);
+            break;
         case 's': {
             SsrFile *file = FindFile(ReadKey(map));
             node->data = file;
-            tls_0.fileName = file->name;
+            GetState()->fileName = file->name;
             node->op = 0x56;
-            continue;
+            break;
         }
+        case 0x15:
+            node->number = ReadShort(map);
+            break;
+        case 0x16:
+            assert(g_10018810, 0x6a);
         case 0x17: {
             int size = ReadWarningInfo(map, warnings, 0) * sizeof(warning_struct);
             node->data = getmem(0, size);
             memcpy(node->data, warnings, size);
-            continue;
-        }
-        case 0x1e: {
-            int size = ReadWarningsByLevel(map, warnings) * sizeof(warning_struct);
-            node->data = getmem(0, size);
-            memcpy(node->data, warnings, size);
-            continue;
+            break;
         }
         case 0x1a: {
             node->count = shread(map);
@@ -225,20 +296,31 @@ void read_pragma_info(tagILMAP *map, tagNODE *node)
                 list->keys[i] = keyread(map);
                 list->levels[i] = shread(map);
             }
-            continue;
+            break;
         }
-        case 0xd:
-            assert(g_10018810, 0x56);
-        case 0x16:
-            assert(g_10018810, 0x6a);
-        case 'l':
+        case 0x1e: {
+            int size = ReadWarningsByLevel(map, warnings) * sizeof(warning_struct);
+            node->data = getmem(0, size);
+            memcpy(node->data, warnings, size);
+            break;
+        }
+        case 0x1f:
+            node->number = loread(map);
+            break;
+        case 0x1d:
+            if (!DeferredDiagnosticPragma.value)
+                assert(g_10018810, 0x9c);
+            node->number = shread(map);
             break;
         default:
             assert(g_10018810, 0xa2);
         }
-        if (LinenumbersAre32bit.value)
-            node->number = ReadLong(map);
-        else
-            node->number = (unsigned short)shread(map);
     }
+}
+
+// A caller of getmem in another object file, src/coff/memallo.cpp. It names a pool that is not 0: without it the link
+// would drop that argument.
+void *coff_memallo(unsigned size)
+{
+    return getmem(10, size);
 }

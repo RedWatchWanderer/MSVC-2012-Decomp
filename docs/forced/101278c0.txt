@@ -1,0 +1,10 @@
+# The branch counts are measured in the original c2.dll while it compiled 57 C++ files of this project with four sets of
+# options (c2scope's c2count.py): 75310 calls. They are not those of its training run. fill derives the rest. v@1 is the switch: key 2k+2 is its k-th
+# case in the order of the numbers, so 26 is 'l'; vflags 2 keeps that case in the jump table too.
+frame ?read_pragma_info@@YIXPAUtagILMAP@@PAUtagNODE@@@Z align pad
+counts ?read_pragma_info@@YIXPAUtagILMAP@@PAUtagNODE@@@Z entry=75310 fill @1=60930 @2=14380 @5=60930 @6=0 @7=0 @8=60930 @37=32020 @38=0 v@1=10:7232,12:7232,22:7232,26:32020,28:7214 vflags@1=2
+# The inlined readers.
+counts ?ReadWarningsByLevel@@YIHPAUtagILMAP@@PAUwarning_struct@@@Z @5=7232 @6=7232 @7=0 @8=7232 @17=28946 @18=182066 @21=182066 @22=0 @33=196548 @34=14464
+counts ?IsKnownWarning@@YIHH@Z @1=28946 @2=1660452 @3=0 @4=211012 @5=1412050 @6=459414 @9=182066 @10=1229984
+# Its two copies: the one of case 0x14, and the distance to the next warning.
+counts ?ReadLong@@YIJPAUtagILMAP@@@Z L87=29007/10245 L109=18/210994

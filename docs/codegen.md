@@ -29,7 +29,9 @@ shows it.
   `InsertBefore` callers of `MakeTmpIntrinsic`, the call at `0x10175e70` pushed `ecx` for the callback.
   Adding `MdmGetTlsArrayBase`, which passes `InsertListAfter`, restored `push InsertBefore`. Likewise,
   including the four-source call shape from `LoMBAssign` restored `push 0` for the fourth source at
-  `0x10178ed0`. Both wrappers then matched exactly.
+  `0x10178ed0`. Both wrappers then matched exactly. The same holds for `TupleType::Init` in
+  `MscHandleBlockIntrinsic` (0x1016dba0, `ltcg /Ob1`): a second caller passing a different base type
+  (`FloatType`) stops the link from folding the constant base type away.
 * In `MdmGetTlsArrayBase` (`0x10252ff0`), keep the choice between `0xb9f` and `0xb9e` in an `unsigned`
   until the call, even though the parameter is `unsigned short`. A short local added `movzx eax, ax`
   between `add eax, 0xb9e` and `push eax`; the wider local matched.
@@ -92,6 +94,29 @@ shows it.
   `GoptCanonMbAssign` (0x10197160) needs `InDPStubProcessing` there, to keep the type in edx over the call.
   `LoptCalcLoopCount` (0x1015d1e0) needs `LoptLoopTailCompare`, which stores through an address it is given and does
   not keep it: the caller then holds that local in ebx over later calls, and its stack slot is free for another value.
+  The same link-time fact (that the callee does not keep an address it is given, or writes no memory) also lifts
+  memory edges for the scheduler, lets locals share slots, keeps an address-taken value in a register across the call,
+  or avoids spilling a read. Proven with `__declspec(noinline)` matched callee bodies in `// build: ltcg` files:
+  `InlCollectBlockCmpInfo` (0x10083ba0: `Tuple::FindPrev` keeps `dl`, while `InlParamBasedSrc`,
+  `InlParamBasedLeafHelper`, `Tuple::FindUse` and `Tuple::FindDef` stop `&sym`, `&invert` and the two out-operands
+  from escaping, fixing store/load order and slot sharing), `FgCodeMotion` (0x10048d90: `FgRemoveJumpToNextInstr`
+  lets the kind load pass the store of `following`), `RdrQuestionOp` (0x10112720: `ooTypeIsVoid` with `ooFindType`
+  and `ooHashToken` keeps `value1` in `edi`, where `noalias` alone was not enough), `PtInlFinishRemainder` (0x1017e630:
+  `Tuple::FindDstSym` lets `sym` be reloaded instead of spilled), `WvmEliminateTmps` (0x100f10d0: `SymSetAddrTaken`,
+  `Tuple::Remove` and `WvmGetQuestionOpDef` show that `s->use` and `s->firstDef` are unchanged),
+  `CreateLocalTI2TypeMap` (0x10135880: `SbvNextEx` shows `pos` does not escape, so both halves of `bits` load before
+  either stores) and `makeEA` (0x100c2d20: `get_mod` drops its unread first argument and keeps `&size` from escaping).
+  (Controls removed each body and broke the match or walk.)
+* When a local whose address goes to a callee fails to share a stack slot (`cjoin` refused with `LiveOnDef`) or is
+  reloaded after later calls, try `__declspec(noalias)` on the callee's declaration first, after checking its matched
+  body to be sure it does not keep the address. Proven (each control broke the proof or moved slots when removed):
+  `RefCounting::TryCreateRefInstrFromCall` (0x100ba400: `CopySdsuLeaf`, `FindReturnUserVar`), `RdrTopStackDst`
+  (0x1014a330: `RdrTupStackPush`, `RdrQuestionOp`, `SduReplicateDeftree`, frame 0x14 to 0xc), `RdrPragma` (0x100bdf30:
+  `RdrTupStackPush`, 7 bytes), `PtInlFinishRemainder` (0x1017e630: `PtInlDeleteBlock`, `PogoGetProfileCount`, frame
+  0x38 to 0x28; whether those two strictly satisfy `noalias` was not verified in full) and `OptPureExpr` (0x100ab090:
+  `OptBitfieldStores`, 8 places). Where the caller also relies on which registers or memory a callee leaves alone
+  (as in `RdrQuestionOp`, 0x10112720, for `ooTypeIsVoid`), `noalias` is not enough and the callee's body under
+  `// build: ltcg` is needed instead.
 
 ## Loops and conditions
 
@@ -190,7 +215,11 @@ shows it.
   `speed:off` too. 0x101a65e0 and 0x10199010 are byte-exact with
   those two lines alone, 0x1009e8f0 and 0x1009b2f0 with them and the block order.
   Values the build moves out of the copied loop (a constant, a masked field) go back into it with the same line
-  (`MdmAdjustRegParams`, 0x1015d430).
+  (`MdmAdjustRegParams`, 0x1015d430). When the loop sits inside an inlined helper, put `bi@ID.0=0:0:0` on that
+  helper's own `counts` line (using a `docs/forced/` lines file when helper counts do not fit the marker); leaving a
+  loop unrotated can also let `NColAttemptToSinkStore` sink a spill store behind the loop (`FgCodeMotion`, 0x10048d90:
+  `counts ?SkipLabels@@YIPAVTuple@@PAV1@@Z entry=1000 fill bi@5.0=0:0:0`). Written in place, the helper's loops take
+  `bi@` in the caller's line (`RdrOpName`, 0x100a7dd0: `bi@169.0=0:0:0 bi@173.0=0:0:0`).
 
 * The same compare twice in a row (`cmp al, 2 / je A / cmp al, 2 / je B`) in a profiled function, where this build has it
   once: write the test that comes after them in the original between the two (`kind == 2 || kind == 6 && kind == 2`, not
@@ -199,6 +228,33 @@ shows it.
   `counts` (and `speed:off` for a function made for size). Proven in `CleanSsaMdUpdateSets` (0x100675b0), at two places;
   written as two `if`s it matches, as one `||` expression no profile tried did it. Suspected only: other pairs in c2.dll,
   such as the one in `NColSubtractRangesFromTupRegions` (0x100c8860), which also needs its counts, come from the same step.
+
+* A second test that the original keeps although an earlier branch already decided it in a profiled function (not a
+  missing barrier): `GoptConstantFoldCompareBlk` (0x101119f0) skips folding a branch whose profile record has status 2
+  or higher. Proven by forcing in `getsym` (0x10123ee0, `docs/forced/10123ee0.txt`): `status@361=2` in `getsym`'s
+  `counts` line keeps the second `LINK_AUTO` linkage test, and `bi@1.0=0:0:1 bi@1.1=0:2` in `ChangeAlignment`'s
+  `counts` line (status 2 on the rotated search loop's guard) keeps the null test after the symbol map search. Dead
+  status stops only `GoptConstantFoldCompareBlk`, not `FgCompareMerge` (seen in `MscHandleBlockIntrinsic`, 0x1016dba0,
+  where a guessed `_ReadWriteBarrier()` stopped the merge instead).
+
+* One case's test in front of a switch's jump table (or a `cmp lo / jl / sub lo` guard ahead of it) is c2's own
+  profile-guided peeling, not a hand-written `if` before the `switch`: force `vflags@N=2` with an ascending value
+  histogram `v@N=KEY:COUNT,...` in `counts`. Keys are `2 * place` (1-based in ascending case order); odd keys count
+  the gap after a case, with `1` for values below the first case. Out-of-order keys are dropped or misread
+  (`ModPutL2Ssr`, 0x10120c40; `ModFindL2Ssr`, 0x10121000), and a key for a value that is not a case drops the whole
+  profile (`RdrExtract`, 0x10148a80); `switch@L` keys are instead offset by subtracting the first case (`getsym`,
+  0x10123ee0; `immed`, 0x100c36d0). Proven with `vflags@N=2`: `SymAlloc` (0x100a8c60, kind 3), `FgBuildBasicBlocks`
+  (0x10108e80, both switches), `RdrExtract` (0x10148a80, kind 3), `RdrOpName` (0x100a7dd0, kind 1), `ModPutL2Ssr`
+  (0x10120c40, kind 9 in `ModDontMergeSymbol`), `Tuple::CmpLeafs` (0x100a2480), `Tuple::Copy` (0x100dacf0),
+  `Tuple::Alloc` (0x100db060) and `WrnInsertWarnPragmas` (0x100977a0). Use `vflags@N=0` when several hot cases or a
+  range test are peeled in front of the table (`TypeSystem::Merger::MergeRecord`, 0x10131160: `vflags@1=0` peels four
+  leaf kinds and `vflags@2=0` peels the range test).
+
+* A switch with no range check before its jump table (and often an empty dword immediately ahead of its byte index
+  table that can look like extra cases at the start) has `default: __assume(0);`. Removing it broke the match or
+  added range checks in `SymAlloc` (0x100a8c60: kinds 0 to 2 were the empty default dword, not cases),
+  `FgBuildBasicBlocks` (0x10108e80: `StaysWithBlock`), `RdrOpName` (0x100a7dd0), `QuesTrySetCCPattern` (0x10045940:
+  `default: return 0` gave 473/360 differing walk lines) and `TypeSystem::Merger::MergeRecord` (0x10131160: 207).
 
 * One field compared with two constants, each time in memory (`cmp dword ptr [ecx+8], 0x50d / jne`, later
   `cmp dword ptr [ecx+8], 0x524`): two `if` statements. Written `if (f == 0x50d || f == 0x524)` the field is loaded
@@ -316,6 +372,15 @@ The check compares mangled names, so a callee declared with other types is a dif
     `CHECKED_READ` changes nothing) are exact with it and no line. In `GoptRevertMinMaxOpquestion` (0x1018eb30) the
     second read comes out as the original's copy of the register. It does not keep a shared *address* apart: for a
     member of the thread's state, take the reference to the whole state (`und_namew`, 0x100fa9c0).
+* A `__forceinline` helper that reads a field or value into a named local and returns it (or masks it) can keep each
+  use's copy or mask apart instead of folding them together, even without an `__assume` inside the helper:
+  `RefCounting::TryCreateRefInstrFromCall` (0x100ba400: `unsigned bits = sym->field_50; return bits & 0x7f;`, mask
+  applied anew at each compare; an assertion in `HelperKind` was not needed) and `CgiUMul128` (0x1024f2a0:
+  `unsigned short size = type.Size(); return size;`, three separate registers; why the 16-bit widening stays apart is
+  suspected, not traced). Do not rely on the local alone: `SymbolEmission::CompareSymOrderInternal` (0x1011c720:
+  `unsigned kind = s->kind; return kind;`) keeps its locals apart only with a later `__assume(ownerA != 0)` (moving
+  the assertion into `KindOf` folds later locals), and `CgiBitScan` (0x10249400) needs both the 16-bit local and
+  `__assume(size <= 0xfff)` inside `Size`.
 * `mov ecx, 0x360`, then `[eax+ecx+3]` and `[eax+ecx+4]`, where ours has `[eax+0x363]` and `[eax+0x364]`: two members of an
   inner struct share the inner struct's offset. The accessor has to put the inner struct's address in a local of its own,
   `Features *features = &module->features; return features;`; with `return &module->features;` c2 adds the offsets up.
@@ -480,7 +545,10 @@ The check compares mangled names, so a callee declared with other types is a dif
   field_dcbc; ... }; extern __declspec(thread) ThreadState tls_e0;`. The start is the lowest offset `check.py` shows for
   the separate variables; it changes when the file calls more functions it does not define. Done in `LateGlobalOptimize`
   (0x1007bac0), `Tuple::ReplaceSrcMemOpt` (0x1004d0b0), `FgRemoveDeadCodeAfterBranchOrReturn` (0x100b4030) and
-  `PogoOptTraceIsDead` (0x10216310): nothing else about the offsets was wrong.
+  `PogoOptTraceIsDead` (0x10216310): nothing else about the offsets was wrong. To keep the struct at offset 0 in a
+  `// build: ltcg` file, **define** `__declspec(thread) ThreadState tls_0;` in the file rather than declaring it
+  `extern` (`makeEA`, 0x100c2d20; `InlCollectBlockCmpInfo`, 0x10083ba0; `MscAvoidStoreForwardStalls`, 0x10179940;
+  `RdrExtract`, 0x10148a80).
 
 ## Open
 

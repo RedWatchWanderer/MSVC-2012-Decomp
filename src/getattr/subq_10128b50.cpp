@@ -47,7 +47,11 @@ public:
     __forceinline unsigned BaseType() const { return bits >> 12 & 0x1f; }
     static bool EquivType(const TupleType &, const TupleType &);
     // Init's body, for the places where the original has Init inlined.
-    __forceinline void Set(unsigned base, unsigned short size) { bits = (size & 0xfff) | ((base & 0x1f) << 12); }
+    __forceinline void Set(unsigned base, unsigned short size) {
+        unsigned low = size & 0xfff; __assume(low < 0x1000);
+        unsigned high = (base & 0x1f) << 12; __assume(high != 1);
+        bits = high | low;
+    }
 };
 
 struct tagNODE {
@@ -113,6 +117,7 @@ struct ThreadState {
     int field_12414;
 };
 __declspec(thread) ThreadState tls_0;
+extern const char g_10016774[];                                         // "__ImageBase"
 extern const TupleType g_103e7374;                                      // a float of four bytes
 extern const TupleType g_103e7378, g_103e737c, g_103e7380, g_103e7384, g_103e7388;
 extern const TupleType g_103e738c, g_103e7390, g_103e7394, g_103e7398;
@@ -231,8 +236,12 @@ static __forceinline __int64 ReadInt64(tagILMAP *map)
 }
 static __forceinline void SkipTypeIndex(tagILMAP *map)
 {
-    while (cread(map) < 0)
-        ;
+    char *p = map->cursor;
+    char c;
+    do {
+        c = *p++;
+        map->cursor = p;
+    } while (c < 0);
 }
 static __forceinline tagSYMBOL *LookUp(tagSYMTAB *table, unsigned long key)
 {
@@ -243,17 +252,20 @@ static __forceinline tagSYMBOL *LookUp(tagSYMTAB *table, unsigned long key)
 // it c2 reads the first byte once for all cases and above the test.
 template<int Site> static __forceinline unsigned ReadPacked(tagILMAP *map)
 {
-    unsigned char first = ReadByte(map);
-    if (!(first & 0x80))
-        return first;
-    unsigned char second = ReadByte(map);
-    unsigned low = first;
-    if (!(low & 0x40))
-        return (unsigned char)(low & 0x7f) << 8 | second;
-    unsigned char third = ReadByte(map);
-    unsigned value = (second & 0x7f) << 8;
-    value |= low & 0x7f;
-    return value << 8 | third;
+    unsigned char first = cread(map);
+    unsigned result;
+    if (first & 0x80) {
+        unsigned char second = cread(map);
+        unsigned prefix = first;
+        if (prefix & 0x40) {
+            unsigned char third = cread(map);
+            result = (((second & 0x7f) << 8) | (prefix & 0x7f)) << 8 | third;
+        } else
+            result = ((prefix & 0x7f) << 8) | second;
+    } else {
+        result = first;
+    }
+    return result;
 }
 
 // A number in groups of seven bits, the lowest first.
@@ -293,7 +305,8 @@ struct InlinedOnce {
     static __forceinline TupleType Make(unsigned base, unsigned short size)
     {
         TupleType t;
-        t.bits = (size & 0xfff) | base << 12;
+        unsigned low = size & 0xfff; __assume(low < 0x1000);
+        t.bits = low | base << 12;
         return t;
     }
 };
@@ -337,7 +350,8 @@ template<int Site> struct TypeReader {
                 type = Called::Make(TyStruct, (unsigned short)size);
             break;
         case 6:
-            type = Forms<Site>::Struct::Make(TyStruct, (unsigned short)(size < 0x1000 ? size : 0));
+            if (size >= 0x1000) size = 0;
+            type = Forms<Site>::Struct::Make(TyStruct, (unsigned short)size);
             break;
         case 13:
             type = ParsePackLength(size, 0, 0);
@@ -407,7 +421,8 @@ template<int Site> struct TypeReader {
     }
     static __forceinline void ReadReal(tagILMAP *map, tagNODE *node)
     {
-        s_realt value = rtread(map);
+        const s_realt &tmp = rtread(map);
+        s_realt value = tmp;
         node->type = Called::Make(TyFloat, value.precision);
         if (TupleType::EquivType(node->type, g_103e7374)) {
             float narrow;
@@ -428,7 +443,8 @@ __declspec(noinline) void do_type(tagFUNC *, tagILMAP *map, tagNODE *node)
     TypeReader<0>::Read(map, node);
 }
 
-// @ 0x10128b50 open 88% regalloc: with guessed counts for the function and its inlined helpers both flow graphs agree branch by branch; left are registers and stack slots of the three inlined do_types (record, kind, size, the thread's block), the order of a few loads, and the block order (not tried)
+// Counts in docs/forced/10128b50.txt are guessed, not measured.
+// @ 0x10128b50 forced 0,1,161,47,67,96,180,69,71,72,73,74,75,76,77,78,79,80,81,82,83,84,86~,167,89,90,91,125,162,163,164,185,237,186,223,188,189,190,130,131,114,215,2,3,4,5,6,7,8,28,29,32,33,34,35,36,37,38,39,40,41,42,43,44,45,144,145,46,9,10,11,12,13,14,15,16,192,193,194,195,196,17,18,19,20,21,141,22,23,24,59,177,178,220,187,103,104,168,201,60,113,120,121,122,123,117,49,50,106,170,222,169,181,56,57,128,115,116,118,30,48,157,158,159,160,107,132,119,102,172,173,214,204,205,105,133,134,136,61,62,51,126,127,63,64,150,183,100,101,25,26,55,206,217,110,111,219,154,221,135,151,202,203,98,97,70,124,174,27,66,137,184,52,53,54,149,87,166,88~,146,197,198,147,171,92,140,93,31,99,218,199,179,85,143,68,112,182,207,208,209,129,210,152,58,211,65,165,142,153,155,156,108,175,213,212,176,109,95,216,138,139/224,225,227,226,228,229,230,231,232,233,234,235,236,191,238,239,240,241,200,242,243,244,245,246,247,248,249,250,251,94,252,253,254,255,256,257,258,259,260,261,262,263,264,265,266,268,267,269,148,270,271,272; lines docs/forced/10128b50.txt
 tagNODE *__fastcall getattrib(tagILMAP *map, p1opcodes_e op, tagFUNC *func, tagNODE *node)
 {
     node->op = op;
@@ -441,7 +457,7 @@ tagNODE *__fastcall getattrib(tagILMAP *map, p1opcodes_e op, tagFUNC *func, tagN
     case 2:
         if (QuestionHasCorsig.value || op != 0x42) {
             node->symbol = LookUp(func->symtab, ReadKey(map));
-            if (node->symbol && node->symbol->name && strstr(node->symbol->name, "__ImageBase"))
+            if (node->symbol && node->symbol->name && strstr(node->symbol->name, g_10016774))
                 func->flags |= 0x8000;
         }
         break;
@@ -461,7 +477,21 @@ tagNODE *__fastcall getattrib(tagILMAP *map, p1opcodes_e op, tagFUNC *func, tagN
     case 6:
         TypeReader<2>::Read(map, node);
         if ((node->type.bits & 0x1f000) == 0x5000)
-            TypeReader<2>::ReadReal(map, node);
+            {
+                const s_realt &tmp = rtread(map);
+                s_realt value = tmp;
+                node->type = Called::Make(TyFloat, value.precision);
+                if (TupleType::EquivType(node->type, g_103e7374)) {
+                    float narrow;
+                    if (_FMrt_r4(&value, &narrow) && !tls_0.quiet)
+                        warning(2, 0x2f4);
+                    value.value = narrow;
+                    value.precision = 4;
+                } else {
+                    value.precision = 8;
+                }
+                node->real = value;
+            }
         else if (((unsigned short)node->type.bits & 0xfff) == 8)
             node->number = ReadInt64(map);
         else
@@ -469,6 +499,8 @@ tagNODE *__fastcall getattrib(tagILMAP *map, p1opcodes_e op, tagFUNC *func, tagN
         break;
     case 7:
         do_type(func, map, node);
+        node->symbol = symtablook(func->symtab, keyread(map));
+        break;
     case 8:
         node->symbol = symtablook(func->symtab, keyread(map));
         break;
@@ -535,10 +567,20 @@ tagNODE *__fastcall getattrib(tagILMAP *map, p1opcodes_e op, tagFUNC *func, tagN
         node->kind = cread(map);
         node->size = LongTypeIndex.value ? ReadLong(map) : shread(map);
         break;
-    case 0x1a:
-        for (int count = loread(map); count > 0; count--)
-            SkipTypeIndex(map);
+    case 0x1a: {
+        int count = loread(map);
+        if (count > 0) {
+            char *p = map->cursor;
+            do {
+                char c;
+                do {
+                    c = *p++;
+                    map->cursor = p;
+                } while (c < 0);
+            } while (--count > 0);
+        }
         break;
+    }
     case 0x1b: {
         node->number = loread(map);
         unsigned long key = keyread(map);

@@ -1,4 +1,4 @@
-// @ 0x1018f920 open 94% regalloc: with speed off, counts entry=1000 L38#1=1/0 L63#1=1/0 L70#1=1/0 L89#2=1/0 L105#2=1/0 L105#5=1/0 L111#1=1/0 L51#2=1/0 fill, reg _cur$1 esi, reg _flag$1 ebx, prio _flag$1 and _local$1 first, spill _n$1, about 45 instructions differ (150 before) and the cold area is close. Left: used in the original lives in eax and its slot (ours esi), n in esi (ours eax and a slot), and the constant 0 of the kind tests
+// @ 0x1018f920 forced 0,1,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,27,28,29,42,60,63,64,65,66,46,47,30,48,49,50,51,52,58,59,23,24,25,26,2,43,44,87,88,96,75,76,77,78,79,80,81,82,101,102,103,104,105,107,108,19,20,21,33,34,39,35,36,22,37,38,53,54,55,70,71~,56,68,69,57,61,84,91,85,86,62,40,41,83,114,116,117,118,119,120,122,123,124,125,126,127,128,129,130,131,132,97,74~,121/31,32,45,89,90,98,109,110,111,133,112,113,115,92,99,100,93,94,95,72,73,106,67,134,135,136; speed off; counts entry=1000 L112#1=1/0 fill; reg t1220 edi
 // build: ltcg
 // build: /GS
 // gz.obj: insert the /RTCu runtime checks into a function: a flag per tracked local,
@@ -98,9 +98,9 @@ struct RTCUNINIT {
     RTCUNINIT *next;                                // 0x08
 };
 
-// The thread's state; members are named after their offsets in it. The link of this file puts the variable at 0x100.
+// The thread's state; members are named after their offsets in it. The link of this file puts the variable at 0xf0.
 struct TlsBlock {
-    char field_0[0xdcb0 - 0x100];
+    char field_0[0xdcb0 - 0xf0];
     int lineNumber;                                 // 0xdcb0
     char field_dcb4[8];
     int lineOffset;                                 // 0xdcbc
@@ -125,15 +125,15 @@ extern void __fastcall RtcUninitUse(Tuple *, int, tagSYM *);
 extern void __fastcall RtcUninitDef(Tuple *, int, tagSYM *);
 
 CHECKED_READ(rtcCount)
+CHECKED_READ(rtcMaxKey)
 CHECKED_READ(line)
 
+// The callees below stand here with their real bodies (each is matched in a file of its own), so that the link sees which
+// registers and what memory they leave alone. RtcUninitDef is written a little more simply: src/gz/uninit.cpp reads the
+// flag through an accessor.
 __declspec(noinline) bool TupleType::EquivType(const TupleType &a, const TupleType &b)
 {
-    unsigned x = a.bits, y = b.bits, i;
-    for (i = 0; i < 32; i++)
-        if (((x >> i) ^ (y >> i)) & 1)
-            return false;
-    return true;
+    return a.bits == b.bits;
 }
 
 __declspec(noinline) unsigned char Tuple::get_kind()
@@ -144,6 +144,20 @@ __declspec(noinline) unsigned char Tuple::get_kind()
 __declspec(noinline) unsigned long Tuple::get_opcode()
 {
     return opcode;
+}
+
+__declspec(noinline) Tuple *Tuple::FindDstSym(Tuple *t, tagSYM *sym)
+{
+    for (Tuple *p = t->dst; p; p = p->next) {
+        if (!((1u << p->kind) & 6))
+            continue;
+        tagSYM *dst = p->sym;
+        if (dst->base == sym->base &&
+            (dst == sym || (dst->offset < sym->size + sym->offset &&
+                            sym->offset < dst->size + dst->offset)))
+            return p;
+    }
+    return 0;
 }
 
 struct tagBV {
@@ -163,33 +177,39 @@ __declspec(noinline) void __fastcall RtcUninitDef(Tuple *t, int idx, tagSYM *)
     Tuple::MakeUnary(0x510, g_103e79c4, tls_100.rtcFlags[idx], Tuple::MakeIntConst(g_103e79c4, 1), Tuple::InsertBefore, t);
 }
 
-// A second caller, as the original has many: with one, the link builds g_103e79c8 into EquivType.
+// Invented: a second caller (the original has many). With only one, the link builds g_103e79c8 into EquivType.
 int IsFlagType(const TupleType &type)
 {
     return TupleType::EquivType(type, g_103e79c4);
 }
 
-// The operand kinds that name a symbol. The mask is a value of its own here.
-static __forceinline int IsSymbolKind(Tuple *t)
+// The operand kinds that name a symbol.
+static __forceinline bool IsSymbolKind(Tuple *t)
 {
     int mask = (1 << t->kind) & 6;
-    if (!mask)
-        return 0;
-    return mask;
+    return mask != 0;
 }
 
-// Two of the types that need no check at a use: g_103e79c8, and one byte of base type 6 or 7.
-static __forceinline int IsUncheckedType(Tuple *t)
+// The symbol of an operand. The __assume on the field's address (true of any) keeps the read apart from the one above it.
+static __forceinline tagSYM *SymbolOf(Tuple *t)
 {
-    int same = TupleType::EquivType(t->type, g_103e79c8);
-    if (same)
-        return same;
-    return 0;
+    tagSYM *&sym = t->sym;
+    __assume(&sym != 0);
+    return sym;
 }
 
 static __forceinline unsigned short SizeOf(Tuple *t)
 {
     return (unsigned short)t->type.bits & 0xfff;
+}
+
+// The types that need no check at a use: g_103e79c8, and one byte of base type 6 or 7.
+static __forceinline bool IsUncheckedType(Tuple *t)
+{
+    int same = TupleType::EquivType(t->type, g_103e79c8);
+    if (same)
+        return true;
+    return (t->type.BaseType() == 6 || t->type.BaseType() == 7) && SizeOf(t) == 1;
 }
 
 void __fastcall RtcUninitMakeChecks(tagFUNC *f)
@@ -199,7 +219,7 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
         return;
     tagBV *tracked = FbvCreate(MEMPOOL_8, Read_rtcCount(&tls_100));
     int *indexOf = (int *)_alloca((tls_100.rtcMaxKey + 1) * sizeof(int));
-    tls_100.rtcFlags = (Tuple **)getmem(8, tls_100.rtcCount * sizeof(Tuple *));
+    tls_100.rtcFlags = (Tuple **)getmem(8, Read_rtcCount(&tls_100) * sizeof(Tuple *));
     for (unsigned i = 0; i <= tls_100.rtcMaxKey; i++)
         indexOf[i] = -1;
     for (RTCUNINIT *n = tls_100.rtcSymList; n; n = n->next) {
@@ -220,7 +240,7 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
             // the pragma that opens a scope: clear the flags of its locals
             for (SCOPELOCAL *local = cur->locals; local; local = local->next) {
                 for (tagSYM *member = SSGetBESym(local->symbol); member; member = member->equivNext) {
-                    if (member->key <= tls_100.rtcMaxKey) {
+                    if (member->key <= Read_rtcMaxKey(&tls_100)) {
                         int flag = indexOf[member->key];
                         if (flag != -1 && FbvTestBit(tracked, flag))
                             Tuple::MakeUnary(0x510, g_103e79c4, tls_100.rtcFlags[flag],
@@ -242,8 +262,7 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
                         if (kind == 2) {
                             tagSYM *used = leaf->sym;
                             tagSYM *base = used->base;
-                            if (base == used && (IsUncheckedType(leaf) ||
-                                  ((leaf->type.BaseType() == 6 || leaf->type.BaseType() == 7) && SizeOf(leaf) == 1))) {
+                            if (base == used && IsUncheckedType(leaf)) {
                                 if (IsSymbolKind(leaf) && used->def)
                                     depth--;
                                 continue;
@@ -251,10 +270,12 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
                                 if (used->key <= tls_100.rtcMaxKey) {
                                     int index = indexOf[used->key];
                                     if (index != -1 && FbvTestBit(tracked, index)) {
-                                        Tuple *q = inner->src;
-                                        int found = 0;
+                                        // walk back to the instruction where the value on the stack of
+                                        // pending symbol operands was made, looking for a definition on the way
                                         int count = depth;
-                                        for (; q; q = q->next) {
+                                        int found = 0;
+                                        Tuple *q;
+                                        for (q = inner->src; q; q = q->next) {
                                             if (q == leaf)
                                                 break;
                                             if (IsSymbolKind(q) && q->sym->def)
@@ -274,7 +295,7 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
                                             }
                                         }
                                         if (!found)
-                                            RtcUninitUse(p->next, index, leaf->sym);
+                                            RtcUninitUse(p->next, index, used);
                                     }
                                 }
                             }
@@ -292,7 +313,7 @@ void __fastcall RtcUninitMakeChecks(tagFUNC *f)
                         if (((1 << leaf->kind) & 6) && leaf->sym->def)
                             depth++;
                         if (leaf->kind == 2) {
-                            tagSYM *defined = leaf->sym;
+                            tagSYM *defined = SymbolOf(leaf);
                             for (tagSYM *other = defined->base; other; other = other->equivNext) {
                                 if (other->key <= tls_100.rtcMaxKey
                                     && (defined == other || (defined->offset < other->size + other->offset

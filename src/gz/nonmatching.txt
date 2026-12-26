@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-1018f920  open  94% regalloc: with speed off, counts entry=1000 L38#1=1/0 L63#1=1/0 L70#1=1/0 L89#2=1/0 L105#2=1/0 L105#5=1/0 L111#1=1/0 L51#2=1/0 fill, reg _cur$1 esi, reg _flag$1 ebx, prio _flag$1 and _local$1 first, spill _n$1, about 45 instructions differ (150 before) and the cold area is close. Left: used in the original lives in eax and its slot (ours esi), n in esi (ours eax and a slot), and the constant 0 of the kind tests

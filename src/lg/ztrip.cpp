@@ -1,5 +1,5 @@
+// build: ltcg
 // Loop rotation: the zero-trip test.
-#include <intrin.h>
 
 struct tagFUNC;
 struct tagBLOCK;
@@ -134,15 +134,26 @@ tagPOGOBRANCHINFO *__fastcall PogoLookupBranchInfo(tagPROBEINFO *probe);
 POGOBRANCHSTATUS __fastcall PogoGetBranchStatus(tagPROBEINFO *probe);
 int __fastcall PogoBranchStatusIsLive(POGOBRANCHSTATUS status);
 
-extern __declspec(thread) int tls_dcf4;     // whether loops are to be rotated
-extern __declspec(thread) int tls_1073c;    // the profile mode: 1 instrument, 2 optimise with a profile
+struct ThreadState {
+    char field_0[0xdcf4];
+    int rotateLoops;                // dcf4: loops are to be rotated
+    char field_dcf8[0x1073c - 0xdcf8];
+    int profileMode;                // 1073c: 1 instrument, 2 optimise with a profile
+};
+__declspec(thread) ThreadState tls_0;
 
-// The original compares the variable in memory at each test; the __assume keeps the two reads apart.
+// The original compares the mode in memory at each test; the __assume on the address keeps the reads apart.
 static __forceinline int ProfileMode()
 {
-    int mode = tls_1073c;
-    __assume(mode >= 0);
-    return mode;
+    ThreadState *state = &tls_0;
+    __assume(state != 0);
+    return state->profileMode;
+}
+
+// Read through a function, the kind holds a register while c2 gives them out, and the tuple keeps its own.
+static __forceinline unsigned char KindOf(Tuple *t)
+{
+    return t->kind;
 }
 
 static __forceinline int IsUncondBranch(Tuple *t)
@@ -168,27 +179,84 @@ static __forceinline Tuple *NextOf(Tuple *t)
     return next;
 }
 
+// The original reads the next tuple of the tail's first one again at each use; the __assume on the address keeps that.
+static __forceinline Tuple *ReadNext(Tuple *t)
+{
+    Tuple *&next = t->next;
+    __assume(&next != 0);
+    return next;
+}
+
+static __forceinline Tuple *PrevOf(Tuple *t)
+{
+    Tuple *prev = t->prev;
+    __assume(prev != 0);
+    return prev;
+}
+
 static __forceinline Tuple *BranchLabel(Tuple *branch)
 {
     return ((LABELSYM *)branch->src->sym)->label;
+}
+
+// Its own body (src/lg/updatetails.cpp): the link sees that it keeps edx, so the caller does not load its block again.
+__declspec(noinline) void __fastcall LgUpdateTails(tagLOOP *loop, tagBLOCK *tail)
+{
+    tagBLOCK *old = loop->tail;
+    do {
+        loop->tail = tail;
+        loop = loop->parent;
+    } while (loop && loop->tail == old);
+}
+
+void Free(Tuple *t);
+
+// Its own body (src/tuple/list_edits.cpp): the link drops the argument that it does not read.
+__declspec(noinline) void __fastcall Tuple::Remove(Tuple *t, int)
+{
+    t->prev->next = t->next;
+    t->next->prev = t->prev;
+    Free(t);
+}
+
+struct tagGRAPHEDGE {
+    tagGRAPHEDGE *nextOut;          // 00
+    tagGRAPHEDGE *nextIn;           // 04
+    tagGRAPHNODE *source;           // 08
+    tagGRAPHNODE *sink;             // 0c
+};
+
+struct tagGRAPHNODE {
+    char field_0[0xc];
+    tagGRAPHEDGE *outgoing;         // 0c
+};
+
+// Its own body (src/graph/links.cpp): the link sees that it keeps edx, so the caller does not load the loop's head again
+// for LgHasZtripTest.
+__declspec(noinline) tagGRAPHEDGE *__fastcall GrFindEdge(tagGRAPHNODE *source, tagGRAPHNODE *sink)
+{
+    for (tagGRAPHEDGE *edge = source->outgoing; edge; edge = edge->nextOut)
+        if (edge->sink == sink)
+            return edge;
+    return 0;
 }
 
 // The loop's head ends in a conditional exit and its tail in a jump back to the head: copy the head's test below
 // the tail (inverted, back to the head) and leave the original above the loop as the zero-trip guard. With
 // instrumentation (profile flag 1) the test is only probed; with a profile (2) a branch whose recorded status is
 // live keeps its place.
-// @ 0x100496c0 open 94% regalloc: with frame align pad, speed off, counts entry=1000 L8#1=1/0 L32#1=1/0 L51#1=1/0 L56#1=1/0 L153#1=1/0 L137#3=1/0 fill, conv Remove dead=1, conv LgHasZtripTest dead=1 and reg head edi, back and lower edx, the cold area is nearly the original's and about 55 instructions differ. Left: ours spills func (ebx throughout in the original) and has two stack slots more; the original keeps 0x54d in esi for the opcode tests (ours 0x627), end in edi over the old test's loop, and loop in eax and ecx after the copy (ours edi)
+// @ 0x100496c0 forced 0,1,2,16,17,20,18,19~,21,22,23,24,25,26,32,33,46,47,48,50,52,64,66,67,68,69,70,71,72,75,76,82,83,84,85,86,87,88,91,92,95,97,99,101,34,100,93,94,77,78,79,80,81,73,74,3,49~,65,96,89/4,5,6,7,8,9,10,11,12,13,14,51,15,27,28,29,30,31,35,36,37,38,39,40,41,42,43,44,45,53,54,55,56,57,58,59,60,61,62,63,90,98; frame align pad
 int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
 {
     if (!loop)
         return 0;
-    if (tls_dcf4 == 0)
+    if (!tls_0.rotateLoops)
         return 0;
     tagBLOCK *head = loop->head;
     if (loop->flags & 1) {
-        if (tls_1073c == 2) {
+        if (tls_0.profileMode == 2) {
             Tuple *jcc = head->last->prev;
-            if (jcc->kind == TK_BRANCH && !IsUncondBranch(jcc) && jcc->opcode != 0x54d)
+            if (KindOf(jcc) == TK_BRANCH && !IsUncondBranch(jcc) && jcc->opcode != 0x54d)
                 PogoProbeZeroTripTest(func, jcc, 0);
         }
         return 0;
@@ -205,14 +273,14 @@ int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
         u = u->next;
     while (u != pre->last);
     Tuple *back = tail->last->prev;
-    if (back->kind != TK_BRANCH || !IsUncondBranch(back))
+    if (KindOf(back) != TK_BRANCH || !IsUncondBranch(back))
         return 0;
     if (!GrFindEdge((tagGRAPHNODE *)tail, (tagGRAPHNODE *)head))
         return 0;
     if (!LgHasZtripTest(loop, head)) {
-        if (tls_1073c == 2) {
+        if (tls_0.profileMode == 2) {
             Tuple *jcc = head->last->prev;
-            if (jcc->kind == TK_BRANCH && !IsUncondBranch(jcc) && jcc->opcode != 0x54d)
+            if (KindOf(jcc) == TK_BRANCH && !IsUncondBranch(jcc) && jcc->opcode != 0x54d)
                 PogoProbeZeroTripTest(func, jcc, 0);
         }
         return 0;
@@ -244,7 +312,7 @@ int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
         }
         for (Tuple *t = NextOf(head->first); t != end;) {
             Tuple *n = t->next;
-            if (t->kind == TK_PROBE && t->opcode == OP_ZTRIPPROBE)
+            if (KindOf(t) == TK_PROBE && t->opcode == OP_ZTRIPPROBE)
                 Tuple::Remove(t, 0);
             t = n;
         }
@@ -257,18 +325,17 @@ int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
         jcc->prev = cmp;
         tagBLOCK *nb = FgSplitBlock(func, exitBlock->prev, exitBlock->first);
         nb->loop = nb->next->loop;
-        Tuple *lab = Tuple::MakeLabel(newlabel());
-        lab->block = nb;
-        Tuple::InsertAfter(nb->first, lab);
-        exitLabel = lab;
-        Tuple::ReplaceBranchTarget(jcc, lab, 0);
+        exitLabel = Tuple::MakeLabel(newlabel());
+        exitLabel->block = nb;
+        Tuple::InsertAfter(nb->first, exitLabel);
+        Tuple::ReplaceBranchTarget(jcc, exitLabel, 0);
         tagARC *exitArc = (tagARC *)GrFindEdge((tagGRAPHNODE *)head, (tagGRAPHNODE *)nb->next);
         FgChangeSink(exitArc, nb, func);
         FgAddArc(func, nb, nb->next);
     }
     // the head's test moves to the end of the block before the loop
     jcc->next = 0;
-    Tuple::InsertListAfter(pre->last->prev, NextOf(NextOf(head->first)), 0);
+    Tuple::InsertListAfter(PrevOf(pre->last), NextOf(NextOf(head->first)), 0);
     head->first->next->next = head->last;
     head->last->prev = NextOf(head->first);
     for (tagARC *a = head->succs; a;) {
@@ -277,14 +344,13 @@ int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
             FgChangeSource(a, pre, func);
         a = n;
     }
-    // a label for the copy, just before the tail's jump back
+    // a label for the copy, just before the tail's jump back; bottom is the loop's last block from here on: the tail,
+    // or, when other code stands before the label, a new block for the copy
+    tagBLOCK *bottom;
     Tuple *lab;
     Tuple *top = tail->first;
-    unsigned char kind = top->next->kind;
-    _ReadWriteBarrier();    // both barriers: the original reads top->next again each time
-    if (kind == TK_LABEL && back->prev == top->next) {
-        _ReadWriteBarrier();
-        lab = top->next;
+    if (KindOf(ReadNext(top)) == TK_LABEL && back->prev == top->next) {
+        lab = ReadNext(top);
     }
     else {
         lab = Tuple::MakeLabel(newlabel());
@@ -292,46 +358,48 @@ int __fastcall LgZtripTest1(tagLOOP *loop, tagFUNC *func)
         lab->block = tail;
     }
     if (lab != NextOf(tail->first)) {
-        tagBLOCK *lower = FgSplitBlock(func, tail, lab);
-        lower->loop = tail->loop;
+        bottom = FgSplitBlock(func, tail, lab);
+        bottom->loop = tail->loop;
         for (tagARC *a = tail->succs; a;) {
             tagARC *following = a->nextSucc;
-            FgChangeSource(a, lower, func);
+            FgChangeSource(a, bottom, func);
             a = following;
         }
-        FgAddArc(func, tail, lower);
-        tail = lower;
+        FgAddArc(func, tail, bottom);
+    }
+    else {
+        bottom = tail;
     }
     Tuple::Remove(back, 0);
     jcc->next = 0;
     Tuple *copy = Tuple::CopyUniqueList(Tuple::FindNextInstr(NextOf(pre->first)), 0);
     jcc->next = pre->last;
     Tuple::InsertListAfter(lab, copy, 0);
-    Tuple *jcc2 = tail->last->prev;
-    for (Tuple *t = NextOf(tail->first); t != tail->last; t = t->next)
+    Tuple *jcc2 = bottom->last->prev;
+    for (Tuple *t = NextOf(bottom->first); t != bottom->last; t = t->next)
         ItfChangeToRealIndex(t);
     Tuple::ReplaceBranchTarget(jcc2, NextOf(head->first), 0);
     Tuple::InvertCBranch(jcc2);
     jcc2->set_wasZeroTripTested(1);
     for (tagARC *a = head->preds; a;) {
         tagARC *n = a->nextPred;
-        if (a->src != tail && a->src != head->prev && !LgTransferDest(a, lab, NextOf(head->first), func))
-            FgChangeSink(a, tail, func);
+        if (a->src != bottom && a->src != head->prev && !LgTransferDest(a, lab, NextOf(head->first), func))
+            FgChangeSink(a, bottom, func);
         a = n;
     }
-    LgUpdateTails(loop, tail);
-    tagBLOCK *exit = FgSplitBlock(func, tail, FgMakeGoto(BranchLabel(jcc), tail->last));
+    LgUpdateTails(loop, bottom);
+    tagBLOCK *exit = FgSplitBlock(func, bottom, FgMakeGoto(BranchLabel(jcc), bottom->last));
     exit->loop = loop->parent;
-    if (loop->parent && loop->parent->tail == tail)
+    if (loop->parent && loop->parent->tail == bottom)
         LgUpdateTails(loop->parent, exit);
-    FgAddArc(func, tail, exit);
+    FgAddArc(func, bottom, exit);
     FgAddArc(func, exit, (tagBLOCK *)BranchLabel(jcc)->prev->block);
     if (between) {
         Tuple *betweenCopy = Tuple::CopyUniqueList(between, 0);
         Tuple::InsertListAfter(exitLabel, betweenCopy, 0);
         Tuple::InsertListAfter(NextOf(head->first), between, 0);
     }
-    if (tls_1073c != 0)
+    if (tls_0.profileMode != 0)
         PogoProbeZeroTripTest(func, jcc, jcc2);
     loop->flags |= 2;
     return 1;

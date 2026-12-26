@@ -1,8 +1,17 @@
+// build: ltcg
 // MscQuestionToAbs from misc.obj: x < 0 ? -x : x becomes the intrinsic for the absolute value.
 
 struct tagSYM;
 struct tagSYMBOL { char field_0[0x10]; int field_10; };
-struct s_realt;
+struct s_realt { double value; };
+extern "C" int __cdecl memcmp(const void *a, const void *b, unsigned int size);
+
+// The real body (src/fmath/fmexact_match.cpp): the original passes both arguments in registers, which the link does
+// when it sees the callee.
+extern "C" __declspec(noinline) int __cdecl _FMexact_match(const s_realt *a, const s_realt *b)
+{
+    return memcmp(&a->value, &b->value, sizeof(double)) == 0;
+}
 class Tuple;
 typedef void (__fastcall *INSERTFN)(Tuple *, Tuple *);
 
@@ -26,12 +35,17 @@ public:
     unsigned short field_e;
     TupleType type;                 // 0x10
     char field_14[0x10];
-    union { tagSYM *sym; char real[4]; };   // 0x24
+    tagSYM *sym;                    // 0x24
     __int64 value;                  // 0x28
     Tuple *src;                     // 0x30
     Tuple *dst;                     // 0x34
     int field_38;
     unsigned char condition;        // 0x3c
+    char field_3d[0xb];
+    unsigned short intrinsic;       // 0x48, of an intrinsic
+
+    // A floating constant has its value at +0x24, in the place of the symbol.
+    const s_realt *Real() const { return (const s_realt *)&sym; }
 
     static int CmpLeafs(Tuple *a, Tuple *b);
     static int CmpInstrs(Tuple *a, Tuple *b);
@@ -56,10 +70,29 @@ struct tagSYM {
 };
 
 extern s_realt Flzero;
-extern "C" int _FMexact_match(void *a, const s_realt *b);
 int MdmHoistIntrinsicCalls(unsigned short intrinsic);
 void SduRemoveTree(Tuple *t);
 void SymSetSyDef(tagSYM *sym, Tuple *definition);
+
+// A simplified body (the real one is in src/tuple/makeintrinsic.cpp). Like the real one it does not read its first
+// argument, so the link leaves that one out of the call.
+__declspec(noinline) Tuple *Tuple::MakeIntrinsic(unsigned long, TupleType type, Tuple *dst, Tuple *a, Tuple *b, Tuple *c,
+                                                 Tuple *d, unsigned short intrinsic, INSERTFN insert, Tuple *where)
+{
+    Tuple *t = MakeUnary(0x553, type, dst, a, 0, 0);
+    t->intrinsic = intrinsic;
+    if (b)
+        t->src->next = b;
+    if (c)
+        t->src->next->next = c;
+    if (d)
+        t->src->next->next->next = d;
+    if (insert)
+        insert(where, t);
+    return t;
+}
+
+static __forceinline __int64 ValueOf(Tuple *constant) { return constant->value; }
 
 static __forceinline int IsRegister(Tuple *leaf)
 {
@@ -77,6 +110,22 @@ static __forceinline bool IsDefined(Tuple *leaf)
     __assume(sym != 0);
     __assume(leaf != 0);
     return true;
+}
+
+// Two accessors with which the build reads a symbol's definition again, as the original does. Both assertions are
+// always true: the definition is read through the pointer they name.
+static __forceinline Tuple *DefinitionOf(tagSYM *sym)
+{
+    Tuple *definition = sym->definition;
+    __assume(sym != 0);
+    return definition;
+}
+
+static __forceinline Tuple *&DefinitionRef(tagSYM *sym)
+{
+    Tuple *&definition = sym->definition;
+    __assume(&definition != 0);
+    return definition;
 }
 
 static __forceinline void SetDefinition(Tuple *leaf, Tuple *definition)
@@ -99,14 +148,14 @@ static __forceinline void SetNewDefinition(Tuple *leaf, Tuple *definition)
     }
 }
 
-// @ 0x1018ed30 open 93% regalloc: with reg _symbol$1 ebx, _sym$1#4 ecx, t796 ebx and _t$1#1 ecx all but 6 instructions agree in some order; left: the original copies `yes` to eax before it reads `no`, it stores `negation` once after the if instead of in both arms, and it leaves out the zero for MakeIntrinsic's first argument; second variables, cursors, out-parameters, a helper that returns the negation, memory reads, and spill and prio at any place did not give the first two
+// @ 0x1018ed30 forced 0,70,71,1,2,6,7,8,9,3,4,5,10,13,14,15,21,22,23,24,33,34,35,36,37,47,48,49,50,52,53,54,57,58,60,65,66,68,69,51,16,19,20~,41,42,43,45,44,56,55,25,26,27,28,29,30,31,32~,59,61,63,64,39,40,46,62/11,12,17,18,38,67
 // Without `apply` it only says whether the question can be replaced.
 int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
 {
     Tuple *dst = t->dst;
     Tuple *test = t->src;
     Tuple *yes = test->next;
-    Tuple *no = yes->next;
+    Tuple *no = t->src->next->next;
     unsigned char condition = t->condition;
     Tuple *negation, *leaf;
     if (condition == 1)
@@ -116,13 +165,13 @@ int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
     if (IsRegister(yes) &&
         IsDefined(yes) &&
         yes->sym->definition->opcode == 0x516) {
-        negation = yes->sym->definition;
         leaf = no;
+        negation = DefinitionOf(yes->sym);
     } else if (IsRegister(no) &&
         IsDefined(no) &&
         no->sym->definition->opcode == 0x516) {
-        negation = no->sym->definition;
         leaf = yes;
+        negation = DefinitionOf(no->sym);
     } else {
         return 0;
     }
@@ -131,22 +180,22 @@ int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
     Tuple *right = left->next;
     Tuple *zero, *other;
     if (left->kind == 7) {
-        if (left->value)
+        if (ValueOf(left))
             return 0;
         zero = left;
         other = right;
     } else if (right->kind == 7) {
-        if (right->value)
+        if (ValueOf(right))
             return 0;
         zero = right;
         other = left;
     } else if (left->kind == 8) {
-        if (!_FMexact_match(left->real, &Flzero))
+        if (!_FMexact_match(left->Real(), &Flzero))
             return 0;
         zero = left;
         other = right;
     } else if (right->kind == 8) {
-        if (!_FMexact_match(right->real, &Flzero))
+        if (!_FMexact_match(right->Real(), &Flzero))
             return 0;
         zero = right;
         other = left;
@@ -161,7 +210,7 @@ int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
         if (!IsRegister(leaf))
             return 0;
         tagSYM *symbol = leaf->sym;
-        if (!symbol->definition)
+        if (!DefinitionRef(symbol))
             return 0;
         if (!IsRegister(negation->src))
             return 0;
@@ -197,8 +246,8 @@ int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
         return 1;
 
     int negate = 0;
-    if (condition == 4 ||
-        condition == 6) {
+    if (condition == 6 ||
+        condition == 4) {
         if (zero == right) {
             if (leaf == no)
                 negate = 1;
@@ -230,4 +279,16 @@ int MscQuestionToAbs(Tuple *t, int apply, Tuple **result)
     *result = instr;
     SduRemoveTree(t);
     return 1;
+}
+
+// Invented callers (the DLL has many real ones): with a single caller the link would write the constant arguments into
+// the two bodies above.
+int CompareConstants(Tuple *a, Tuple *b)
+{
+    return _FMexact_match(a->Real(), b->Real());
+}
+
+Tuple *MakeCall(Tuple *t, Tuple *a, unsigned short intrinsic, INSERTFN insert)
+{
+    return Tuple::MakeIntrinsic(0x553, t->type, t, a, a->next, a->src, a->dst, intrinsic, insert, t->next);
 }

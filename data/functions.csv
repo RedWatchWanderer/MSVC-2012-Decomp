@@ -5906,7 +5906,7 @@ va,size,cold,trained,object,older,names
 101b59a4,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,__unlock
 101b59aa,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,___dllonexit
 101b59b0,89,,n,msvcrt.lib:sehprolg4.obj,2005 2008,__SEH_prolog4
-101b59f5,16,,n,,2005 2008,__SEH_epilog4
+101b59f5,16,,n,msvcrt.lib:sehprolg4.obj,2005 2008,__SEH_epilog4
 101b5a09,35,,n,msvcrt.lib:chandler4gs.obj,2005 2008,__except_handler4
 101b5a2c,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,___CppXcptFilter
 101b5a32,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,__amsg_exit
@@ -9028,7 +9028,7 @@ va,size,cold,trained,object,older,names
 10255762,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,__CIlog
 10255768,6,,n,msvcrt.lib:MSVCR110.dll,,__CIsqrt
 10255770,87,,n,msvcrt.lib:sehprolg4gs.obj,,__SEH_prolog4_GS
-102557b8,16,,n,,,__SEH_epilog4_GS
+102557b8,16,,n,msvcrt.lib:sehprolg4gs.obj,,__SEH_epilog4_GS
 102557d0,170,,n,msvcrt.lib:lldiv.obj,2005 2008,__alldiv
 10255880,223,,n,msvcrt.lib:lldvrm.obj,,__alldvrm
 10255960,52,,n,msvcrt.lib:llmul.obj,2005 2008,__allmul
@@ -9040,9 +9040,9 @@ va,size,cold,trained,object,older,names
 10255bc0,117,,n,msvcrt.lib:ullrem.obj,2005 2008,__aullrem
 10255c40,31,,n,msvcrt.lib:ullshr.obj,2005 2008,__aullshr
 10255c60,171,,n,msvcrt.lib:ftol2.obj,2005 2008,__ftol2_sse
-10255c69,16,,n,,2005 2008,__ftol2_pentium4
-10255c7c,16,,n,,2005 2008,__ftol2_sse_excpt
-10255c96,16,,n,,2005 2008,__ftol2
+10255c69,16,,n,msvcrt.lib:ftol2.obj,2005 2008,__ftol2_pentium4
+10255c7c,16,,n,msvcrt.lib:ftol2.obj,2005 2008,__ftol2_sse_excpt
+10255c96,16,,n,msvcrt.lib:ftol2.obj,2005 2008,__ftol2
 10255d0c,6,,n,msvcrt.lib:MSVCR110.dll,,__local_unwind4
 10255d12,6,,n,msvcrt.lib:MSVCR110.dll,,_memcmp
 10255d18,6,,n,msvcrt.lib:MSVCR110.dll,2005 2008,_memset

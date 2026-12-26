@@ -130,11 +130,15 @@ def main():
         elif not m.group(1).startswith("??_C@"):      # string literals are compared by their contents
             data.append((va, m.group(1)))
     named = sorted(names)
+    cstarts = sorted(contrib)
     funcs = {}
     for i, va in enumerate(named):
         size, obj, _c = contrib.get(va, (0, "", True))
         if not size:                                   # a second entry point inside a hand-written library function
             size = min([b for b in named[i + 1:i + 2]] + [va + 16]) - va
+            j = bisect.bisect_right(cstarts, va) - 1
+            if j >= 0 and va < cstarts[j] + contrib[cstarts[j]][0]:
+                obj = contrib[cstarts[j]][1]
         funcs[va] = [size, obj, sorted(names[va], key=lambda n: (len(n), n))]
     for va, (size, obj, code) in contrib.items():
         if code and size and va < COLD_START and va not in funcs:

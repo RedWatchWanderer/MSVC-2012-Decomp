@@ -1,8 +1,2 @@
 # whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-1013fa90  open  84% built for speed with the profile in the original; left: registers, stack slots (frame 0x4c, here 0x48), the block order with its cold piece
-1018ed30  open  93% regalloc: with reg _symbol$1 ebx, _sym$1#4 ecx, t796 ebx and _t$1#1 ecx all but 6 instructions agree in some order; left: the original copies `yes` to eax before it reads `no`, it stores `negation` once after the if instead of in both arms, and it leaves out the zero for MakeIntrinsic's first argument; second variables, cursors, out-parameters, a helper that returns the negation, memory reads, and spill and prio at any place did not give the first two
-101b59f5  open  other: a compiler-generated SEH epilogue, not expressible in C++
-102557b8  open  other: a compiler-generated SEH epilogue with a stack-cookie check, not expressible in C++
-10255c69  open  other: the CRT's hand-written __ftol2_pentium4 routine, not expressible in C++
-10255c7c  open  other: the CRT's hand-written __ftol2_sse_excpt routine, not expressible in C++
-10255c96  open  other: the CRT's hand-written __ftol2 routine, not expressible in C++
+1013fa90  open  85% built for speed with the profile in the original; loop ends as in the original; with counts (some of them chosen, not measured), a block order and other choices given, only the place of one reload differs (1013fd06)

@@ -58,7 +58,7 @@ public:
     static Tuple *MakeTmpReg(TupleType);
     static Tuple *MakeUnary(unsigned long, TupleType, Tuple *, Tuple *, void (*)(Tuple *, Tuple *), Tuple *);
     static Tuple *MakeIndir(unsigned long, TupleType, tagSYM *, long, Tuple *, Tuple *, unsigned, unsigned char);
-    static void ChangeToSym(Tuple *);
+    static Tuple *ChangeToSym(Tuple *);
 };
 
 // A signature: the length and the bytes.
@@ -160,23 +160,49 @@ __declspec(noinline) int MdmHoistIntrinsicCalls(unsigned short intrinsic)
     return 0;
 }
 
-// Reads a field again each time, as the original does where a plain read would be shared.
-#define FRESH_READ(field) \
-    template<class T> static __forceinline auto Read_##field(T *p) -> decltype(p->field) \
-    { \
-        _ReadWriteBarrier(); \
-        return p->field; \
-    }
-FRESH_READ(next)
-FRESH_READ(kind)
-FRESH_READ(definition)
-FRESH_READ(sym)
-FRESH_READ(src)
+// The accessors. c2 keeps a field that is read twice under one name and reads it again under another one, so the way a
+// field is read decides whether the original's second read comes back.
+static __forceinline Tuple *Next(Tuple *t)
+{
+    Tuple *&next = t->next;
+    __assume(&next != 0);
+    return next;
+}
+static __forceinline Tuple *Src(Tuple *t)
+{
+    Tuple *&src = t->src;
+    __assume(&src != 0);
+    return src;
+}
+static __forceinline tagSYM *Sym(Tuple *t)
+{
+    tagSYM *&sym = t->sym;
+    __assume(&sym != 0);
+    return sym;
+}
+static __forceinline Tuple *Second(tagTUPSTACK *s)
+{
+    Tuple *head = s->head;
+    Tuple *second = head->next;
+    __assume(head != 0);
+    return second;
+}
+static __forceinline unsigned short Number(Tuple *t)
+{
+    unsigned short number = t->intrinNum;
+    __assume(t != 0);
+    return number;
+}
+
+// The definition of the symbol an operand names.
+static __forceinline Tuple *DefOf(Tuple *t) { return t->sym->definition; }
 
 // Kind mask of the register operands, kept as a value.
-static __forceinline int IsReg(const Tuple *t)
+static __forceinline int IsReg(Tuple *t)
 {
-    int mask = 1 << Read_kind(t) & 6;
+    unsigned char &kind = t->kind;
+    __assume(&kind != 0);
+    int mask = 1 << kind & 6;
     if (!mask)
         return 0;
     return mask;
@@ -189,132 +215,117 @@ static __forceinline tagSYMTAB *CurrentSymtab()
     return (*(tagFUNC **)(state + 0xdcd0 - 8))->symtab;
 }
 
-static __forceinline unsigned short Number(Tuple *t)
-{
-    unsigned short number = t->intrinNum;
-    __assume(t != 0);
-    return number;
-}
-
 enum { INTRIN_DE = 0xde, INTRIN_BA0 = 0xba0 };
 
-// The definition of the symbol an operand names.
-static __forceinline Tuple *DefOf(Tuple *t)
-{
-    return t->sym->definition;
-}
-
-static __forceinline int IsIntrinsic(Tuple *t, unsigned short number)
-{
-    if (t->opcode != 0x553)
-        return 0;
-    unsigned short intrin = Number(t);
-    return intrin == number || intrin == INTRIN_BA0;
-}
-
-// @ 0x1018f0a0 open 94% regalloc: c2 shares the address of arg->next here (`lea esi, [ecx+4]`), the original reads through arg each time; with `cse L28#1 off` it does too, but no spelling of `arg = arg->next` gave that without other losses (accessors, a variable for the second operand, source again). With that line and the padding the leaf is still in edx and a constant 1 in ebx, where the original has the leaf in ebx and 0 in edx. A barrier before the last test of `def` stops c2 from splitting that join; the body of MdmHoistIntrinsicCalls is here because edx stays live across it
+// @ 0x1018f0a0 forced 0,1,3,4,9,5,6,12,13,14,15,17,19,20,21,24,25,28,29,31,32,33,35,36,38,39,40,41,42,43,54,55,56,57,58,59,62,63,64,67,69,71,80,16,60,61,66,68,2,8,10,18,30/7,11,22,23,26,27,34,37,44,45,46,47,48,49,50,51,52,53,65,70,72,73,74,75,76,77,78,79; recalcload _third$1 off; reg _symbol$2 ecx; prio t1191 94; corder _top$1<_arg$1<tv1157
 void RdrProcessMbArg(tagTUPSTACK *s, tagFUNC *)
 {
     Tuple *top = s->tail;
     Tuple *arg = top->src;
-    Tuple *third = Read_next(arg)->next;
-    unsigned intrin;
-    *(volatile unsigned *)&intrin = INTRIN_DE;  // stored for good, so that the tests below compare with memory
-    Tuple *source = third->next ? Read_next(arg) : arg;
+    Tuple *third = arg->next->next;
+    Tuple *source = third->next ? Next(arg) : arg;
     tagTUPSTACK *stack;
     Tuple *call;
     if (MdmHoistIntrinsicCalls(INTRIN_DE)) {
-        for (stack = s->prelist; stack; stack = stack->next) {
+        for (stack = s->prelist;; stack = stack->next) {
+            if (!stack) {
+                call = top;
+                break;
+            }
             call = stack->tail;
-            if (IsIntrinsic(call, (unsigned short)intrin))
+            if (call->opcode == 0x553 && (Number(call) == INTRIN_DE || Number(call) == INTRIN_BA0))
                 break;
         }
-        if (!stack)
-            call = top;
     } else {
         call = DefOf(DefOf(source->next)->src);
     }
 
     int inPlace;
-    if (third->next) {
+    if (Next(third)) {
         if (DefOf(arg)->src->value == 1)
             inPlace = 1;
         else
             inPlace = 0;
-        arg = Read_next(arg);
+        arg = arg->next;
     } else {
         inPlace = 0;
     }
 
     Tuple *from;
+    Tuple *target;
+    tagSYM *targetSym;
     if (Number(call) == INTRIN_DE) {
-        if (MdmHoistIntrinsicCalls(INTRIN_DE))
+        if (MdmHoistIntrinsicCalls(INTRIN_DE)) {
             from = Tuple::Copy(call->dst, POOL_0);
-        else
-            from = Tuple::MakeUserAddr(newnametab(CurrentSymtab(), 6, call->dst->type.Size(), 1, POOL_0, 4, 0, 0));
+        } else {
+            TupleType type = call->dst->type;
+            from = Tuple::MakeUserAddr(newnametab(CurrentSymtab(), 6, type.Size(), 1, POOL_0, 4, 0, 0));
+        }
     } else {
         from = DefOf(call->src)->src;
     }
 
-    if (tls_0.wvm) {
-        tagSYMBOL *symbol = DefOf(call->src->next)->src->sym->symbol;
-        if (symbol->flags & 0x2000000) {
-            Signature *old = symbol->signature;
-            Signature *copy = (Signature *)getmem(0, old->length + 3);
-            memcpy(copy->bytes, old->bytes + 1, old->length - 1);
-            copy->length = old->length - 1;
-            symbol = from->sym->symbol;
-            symbol->flags |= 0x2000000;
-            symbol->signature = copy;
+    {
+        Tuple *value;               // in a block of its own: it has a stack slot that nothing else uses
+        if (tls_0.wvm) {
+            tagSYMBOL *symbol = DefOf(call->src->next)->src->sym->symbol;
+            if (symbol->flags & 0x2000000) {
+                Signature *old = symbol->signature;
+                Signature *copy = (Signature *)getmem(0, old->length + 3);
+                memcpy(copy->bytes, old->bytes + 1, old->length - 1);
+                copy->length = old->length - 1;
+                symbol = from->sym->symbol;
+                symbol->flags |= 0x2000000;
+                symbol->signature = copy;
+            }
         }
-    }
 
-    Tuple *target;
-    if (Number(call) == INTRIN_DE)
-        target = DefOf(call->src->next)->src;
-    else
-        target = call->dst;
-    tagSYM *targetSym = target->sym;
-
-    if (Number(call) == (unsigned short)intrin) {
-        Tuple *value;
         if (Number(call) == INTRIN_DE)
-            value = Tuple::MakeDataAddr(SymAddressOpcode[from->sym->kind], from->sym);
+            target = DefOf(call->src->next)->src;
         else
-            value = Tuple::Copy(from, POOL_0);
-        if (MdmHoistIntrinsicCalls(Number(call))) {
-            RdrAddCvts(&value, target->type, &stack->tail);
-            stack->tail = Tuple::MakeUnary(0x510, target->type, target, value, Tuple::InsertListAfter, stack->tail);
-        } else {
-            Tuple *where = DefOf(call->src->next)->prev;
-            RdrAddCvts(&value, target->type, &where);
-            Tuple::MakeUnary(0x510, target->type, target, value, Tuple::InsertBefore, DefOf(call->src->next));
-        }
-        if (MdmHoistIntrinsicCalls(Number(call))) {
-            Tuple::RemoveDst(call, call->dst);
-            SduRemoveNoEffect(call, 1);
+            target = call->dst;
+        targetSym = target->sym;
+
+        if (Number(call) == INTRIN_DE) {
+            if (Number(call) == INTRIN_DE)  // the original asks twice too
+                value = Tuple::MakeDataAddr(SymAddressOpcode[from->sym->kind], from->sym);
+            else
+                value = Tuple::Copy(from, POOL_0);
+            _ReadWriteBarrier();    // `value` is stored before the number is read again
+            if (MdmHoistIntrinsicCalls(Number(call))) {
+                RdrAddCvts(&value, target->type, &stack->tail);
+                stack->tail = Tuple::MakeUnary(0x510, target->type, target, value, Tuple::InsertListAfter, stack->tail);
+            } else {
+                Tuple *where = DefOf(call->src->next)->prev;
+                RdrAddCvts(&value, target->type, &where);
+                Tuple::MakeUnary(0x510, target->type, target, value, Tuple::InsertBefore, DefOf(call->src->next));
+            }
+            if (MdmHoistIntrinsicCalls(Number(call))) {
+                Tuple::RemoveDst(call, call->dst);
+                SduRemoveNoEffect(call, 1);
+            }
         }
     }
 
     int copied = 0;
     Tuple *ref = DefOf(arg);
-    Tuple *leaf = Read_src(ref);
+    Tuple *leaf = ref->src;
     Tuple *def = 0;
-    if (IsReg(leaf) && Read_definition(leaf->sym)) {
-        def = Read_definition(leaf->sym);
+    if (IsReg(leaf) && DefOf(leaf)) {
+        def = DefOf(leaf);
         if (def->opcode == 0x579) {
             def->info->field_10 |= 1;
             leaf = def->src;
         }
-    } else if (IsReg(leaf) && Read_sym(leaf)->kind == 3) {
+    } else if (IsReg(leaf) && Sym(leaf)->kind == 3) {
         def = RdrFindDefSymFromTheInstr(ref, leaf->sym);
         if (!def) {
             RdrMergePrelists(s);
-            def = RdrFindDefSymFromTheInstr(s->prelist->tail, leaf->sym);
+            def = RdrFindDefSymFromTheInstr(s->prelist->tail, Sym(ref->src));
             if (def->opcode == 0x545 && def->next && def->next->opcode == 0x54e) {
-                Tuple::InsertListAfter(s->tail, s->prelist->head->next, 0);
-                s->prelist = 0;
+                Tuple::InsertListAfter(s->tail, Second(s->prelist), 0);
                 s->tail = def->next;
+                s->prelist = 0;
                 copied = 1;
             }
         }
@@ -323,28 +334,34 @@ void RdrProcessMbArg(tagTUPSTACK *s, tagFUNC *)
             leaf = def->src;
             copied = 1;
         } else {
-            leaf = Read_src(ref);
+            leaf = ref->src;
         }
     }
-    _ReadWriteBarrier();                        // keeps the paths together here
+    _ReadWriteBarrier();            // keeps the paths together here
     if (def) {
         if (!copied) {
             Tuple *reg = Tuple::MakeTmpReg(def->dst->type);
             reg->sym->definition = def;
             Tuple::ReplaceDst(def, def->dst, reg);
         }
-        Tuple::RemoveSrc(ref, ref->src);
+        Tuple::RemoveSrc(ref, Src(ref));
         leaf = def->dst;
     }
 
+    Tuple *node;
+    bool insert = true;
     if (!inPlace && MdmHoistIntrinsicCalls(INTRIN_DE)) {
-        Tuple *indir = Tuple::MakeIndir(0x4fe, top->dst->type, 0, 0, leaf, 0, 0, targetSym->align);
-        Tuple::InsertListAfter(s->tail, indir, 0);
-        s->tail = indir;
+        unsigned align = targetSym->align;
+        const TupleType &type = top->dst->type;
+        node = Tuple::MakeIndir(0x4fe, type, 0, 0, leaf, 0, 0, (unsigned char)align);
     } else if ((inPlace && !def) || copied) {
-        Tuple *copy = Tuple::Copy(leaf, POOL_0);
-        Tuple::InsertListAfter(s->tail, copy, 0);
-        s->tail = copy;
+        node = Tuple::Copy(leaf, POOL_0);
+    } else {
+        insert = false;
+    }
+    if (insert) {
+        Tuple::InsertListAfter(s->tail, node, 0);
+        s->tail = node;
     } else {
         s->tail = def;
     }

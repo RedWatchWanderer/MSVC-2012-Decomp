@@ -1,2 +1,0 @@
-# whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-10128b50  open  88% regalloc: with guessed counts for the function and its inlined helpers both flow graphs agree branch by branch; left are registers and stack slots of the three inlined do_types (record, kind, size, the thread's block), the order of a few loads, and the block order (not tried)

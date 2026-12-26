@@ -1,2 +1,2 @@
 # whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-100c0f50  open  85% layout: whole body, its logic compared with the original on every opcode number it has code for. Left: the guessed profile, the block order, registers and slots, the 8-aligned frame (frame align on), the unread arguments (conv makeEA dead=4, immed dead=5, span dead=2). Guesses, see the comments: number 0x4c2 (a case nothing reaches), and EncodeForms with writeOpcode for jumps
+100c0f50  open  85% layout: whole body, read against the whole listing. Work in progress: the measured profile, block order, registers and slots are worked out with forced lines that are not here yet
