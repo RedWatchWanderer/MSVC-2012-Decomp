@@ -1191,15 +1191,16 @@ static __forceinline void SetRichTypeInline(tagTUPSTACK *s, tagNODE *node)
 // Tells the call graph about a conversion between types that a virtual call may go through.
 static __forceinline void RecordUnsafeCast(tagFUNC *func, tagNODE *node)
 {
-    if (!Module()->hasRichTypes)
+    ThreadBlock *block = &tls_0;                        // fetched once, as in the original
+    if (!block->state.module->hasRichTypes)
         return;
     int local = 0;
     tagNODE *from = node->tree->left->node;
     int op = from->op;
     if (op == P1_NAME_VALUE && from->sym && from->sym->kind == 1 && from->sym->Access() == 3)
         local = 1;
-    tagRICHTYPE *target = TypeSystem::GetType(ModuleAgain(), node->typeId);
-    tagRICHTYPE *source = TypeSystem::GetType(Module(), from->typeId);
+    tagRICHTYPE *target = TypeSystem::GetType(block->state.module, node->typeId);
+    tagRICHTYPE *source = TypeSystem::GetType(block->state.module, from->typeId);
     if ((op == P1_NAME || op == P1_NAME_BA) && !source && TypeSystem::SymbolRichTypesPopulated && from->sym)
         source = from->sym->richType;
     if (source && target)
@@ -1774,8 +1775,9 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         case P1_ADD_POINTER: {
             RdrBinaryOp(&stack, 0x52c, 1);
             converted = Op(stack->tail)->dst;
+            TupleType pointer = g_103ea4b0;
             SymOf(converted)->field_38 |= 1;
-            if (converted->type.Size() != g_103ea4b0.Size()) {
+            if (converted->type.Size() != pointer.Size()) {
                 RdrAddCvts(&converted, g_103ea4b0, &stack->tail);
             } else {
                 SetType(SymOf(converted)->definition, g_103ea4b0);
