@@ -1501,15 +1501,15 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         }
         case P1_BRTRUE:
         case P1_BRFALSE: {
-            Tuple *label = node->sym->label;
-            if (!label)
-                label = Tuple::MakeNewLabel(SymbolOf(node));
+            converted = node->sym->label;
+            if (!converted)
+                converted = Tuple::MakeNewLabel(SymbolOf(node));
             unsigned char condition = RdrGetCondCode(&stack);
             if (node->op == P1_BRFALSE)
                 condition = TupCCInverse[condition];
             Tuple *value = RdrTopStackDst(stack, 1, g_103ea4cc);
             value->resultCondition = 0;
-            Tuple *branch = Tuple::MakeBranch(0x546, condition, label, value, SymOf(value)->definition,
+            Tuple *branch = Tuple::MakeBranch(0x546, condition, converted, value, SymOf(value)->definition,
                                               Tuple::InsertListAfter, stack->tail);
             bool inverted = value->inverted;
             branch->branchInverted = inverted;
@@ -1808,11 +1808,11 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         }
         case P1_SUB_BASE: {
             RdrBinaryOp(&stack, 0x52d, 1);
-            Tuple *t = stack->tail;
-            if (t->opcode == 0x52d) {
-                unsigned char kind = Op(t)->src->kind;
+            if (stack->tail->opcode == 0x52d) {
+                converted = stack->tail;
+                unsigned char kind = Op(converted)->src->kind;
                 if (kind == KIND_INTCONST)
-                    RdrRemoveBaseComp(t);
+                    RdrRemoveBaseComp(converted);
             }
             break;
         }
@@ -2006,7 +2006,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 t->field_24 = 1;
                 Tuple::InsertListAfter(cur, t, 0);
                 cur = t;
-                State()->statementScope = 0;
+                tls_0.state.statementScope = 0;
             }
         } else if (done) {
             break;
