@@ -1,4 +1,6 @@
 # byte-exact: source  symbol  va  [cl options]   (written by tools/manifests.py from the // @ markers)
+intrinfo/intrin_types.cpp  sub_10257420  10257420  /O2
+intrinfo/intrin_attrs.cpp  sub_1025eda0  1025eda0  /O2
 intrinfo/initializers_lane12.cpp  sub_10283bf0  10283bf0  /O2
 intrinfo/initializers_lane12.cpp  sub_10283c00  10283c00  /O2
 intrinfo/initializers_lane12.cpp  sub_10283c10  10283c10  /O2
