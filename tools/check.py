@@ -26,7 +26,27 @@ def pick(image, objs, f):
     for n, c in objs.functions.items():
         if target.address_in_name(n) == f.va:
             return c
-    return None
+    return None if f.names else start_up(image, objs, f)
+
+
+def start_up(image, objs, f):
+    """The function that fills a global when the program starts, `dynamic initializer for 'x'` (??__Ex@@YAXXZ): it has no
+    public name, and the compiler names ours after the variable. So it stands for a nameless f that refers to x: the
+    variable of the file with the most of f's references in it or behind it, up to the next one. This only chooses what
+    to compare: every byte and every address of it is checked like those of any other function."""
+    ours = {}
+    for n, c in objs.functions.items():
+        if n.startswith("??__E"):
+            x = n[5:].split("@@")[0]
+            va = target.address_in_name(x) or next((a for m, a in image.addr.items() if m.startswith("?%s@@3" % x)), None)
+            if va:
+                ours[va] = c
+    votes = collections.Counter()
+    for r in image.relocs(f.va, f.size):
+        below = [va for va in ours if va <= image.dword(r)]
+        if below:
+            votes[max(below)] += 1
+    return ours[votes.most_common(1)[0][0]] if votes else None
 
 
 REG = re.compile(r"\b(?:[re]?(?:ax|bx|cx|dx|si|di|bp|sp)|[abcd][lh]|[sd]il|r(?:8|9|1[0-5])[dwb]?|[xy]mm\d+|st\(\d\))\b")
