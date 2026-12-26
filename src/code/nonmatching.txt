@@ -1,2 +1,2 @@
 # whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-100c0f50  open  85% layout: whole body, read against the whole listing. Work in progress: the measured profile, block order, registers and slots are worked out with forced lines that are not here yet
+100c0f50  open  85% layout: whole body, 13012 bytes as in the original with forced lines that are not here yet (profile, block order, registers); two cold blocks differ still

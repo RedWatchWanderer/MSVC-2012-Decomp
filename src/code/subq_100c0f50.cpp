@@ -309,7 +309,7 @@ static __forceinline int Second(int gs) { gs += 0x80; __assume(gs >= 0x80); retu
 
 // Writes the code of `t` to `out` and returns its length, 0 when `t` is no machine instruction. `offset` is its place in
 // the section; `fixups`: relocations are written to `data` as well.
-// @ 0x100c0f50 open 85% layout: whole body, read against the whole listing. Work in progress: the measured profile, block order, registers and slots are worked out with forced lines that are not here yet
+// @ 0x100c0f50 open 85% layout: whole body, 13012 bytes as in the original with forced lines that are not here yet (profile, block order, registers); two cold blocks differ still
 int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *section, DATABUF *data)
 {
     char buf[0x40];                                 // rex at 0, the code from 1 on
@@ -591,9 +591,9 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
     }
 
     // The forms of the instruction, one after another: the opcode and the operands are written in the first one that fits.
-    // `continue`: the form does not fit; `ordinary`: a ModRM byte with the operands a and b follows.
+    // `continue`: the form does not fit. `rest` tells what is left to write after the switch: 1 a ModRM byte with the operands a and b,
     char opcode;                                    // not set for a 3DNow instruction, in the original neither
-    bool ordinary;
+    int rest;                                       // 2 the operand and the count of a shift, 0 nothing
     // A 3DNow instruction (0f 0f above; its opcode byte comes behind the operands) enters this loop in its middle, behind
     // the part that writes the opcode, as in the original. The label `case 0` stands inside the loop for that alone: the
     // switch does what a jump into the loop would do. Every later round starts at the top of the loop.
@@ -609,10 +609,10 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 p++;
             }
     case 0:
-            ordinary = false;
+            rest = 0;
             switch (*form & FORM_TYPE) {
             case 1:                                     // reg, r/m or r/m, reg
-                ordinary = true;
+                rest = 1;
                 break;
 
             case 2:                                     // r/m, imm
@@ -628,6 +628,21 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 *p |= IMMED(b, size, *form & FORM_SIGNED);
                 break;
 
+            case 0x14:                                  // accumulator, imm
+                if (!IS_REG(a) || a->reg->family->number != 1 || a->reg->number == 0x41 || !IS_IMMEDIATE(b))
+                    continue;
+                if ((*form & FORM_SIGNED) && b->opcode == 0x4f7 && (char)IntOf(b) == IntOf(b) &&
+                    (size >= 4 || !(tls_0.mod->field_398 & 0x40) && size == 2))
+                    continue;                           // the form with a sign-extended byte is shorter
+                *p |= IMMED(b, size, 0);
+                break;
+
+            case 4:                                     // imm
+                if (!IS_IMMEDIATE(a))
+                    continue;
+                *p |= IMMED(a, size, 1);
+                break;
+
             case 3:                                     // accumulator, moffs
                 if (IS_REG(a) && a->reg->family->number == 1 && a->reg->number != 0x41 && b->opcode == 0x504 && b->base) {
                     IMMED(b->base, 8, 0);
@@ -640,12 +655,6 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 }
                 continue;
 
-            case 4:                                     // imm
-                if (!IS_IMMEDIATE(a))
-                    continue;
-                *p |= IMMED(a, size, 1);
-                break;
-
             case 5:                                     // reg, imm with the register in the opcode
                 if (!IS_REG(a) || !IS_IMMEDIATE(b))
                     continue;
@@ -655,11 +664,11 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 {
                     int code = a->reg->code;
                     if (code > 7) {
-                        if (code >= 0x10) {
+                        if (code < 0x10) {
+                            tls_0.rex |= 1;
+                        } else {
                             code -= 0xf;
                             tls_0.rex |= 0x40;
-                        } else {
-                            tls_0.rex |= 1;
                         }
                     }
                     *p |= code % 8;
@@ -680,10 +689,31 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 }
                 break;
 
-            case 7:                                     // no operand
-                if (Opcode_byte2[t->opcode])
-                    EMIT(Opcode_byte2[OpcodeOf(t)]);
+            case 0xb:                                   // mov with a segment register
+                if (IS_SEGMENT(a)) {
+                    MAKE_EA(b, CodeOf(a) & 7);
+                    *p |= 2;
+                } else if (IS_SEGMENT(b)) {
+                    MAKE_EA(a, CodeOf(b) & 7);
+                } else {
+                    continue;
+                }
                 break;
+
+            case 0xc:  {                                // push or pop of a segment register
+                if (!IS_SEGMENT(a))
+                    continue;
+                char *&place = tls_0.Cp;
+                place = p = buf + 1;
+                EMIT(*opbyte);
+                if (a->reg->number <= 0x48) {
+                    buf[1] |= (CodeOf(a) & 3) << 3;
+                } else {                                // fs, gs: 0f a0, 0f a1, 0f a8, 0f a9
+                    buf[1] = 0xf;
+                    *place++ = Second(t->opcode != 0x1fd) | (CodeOf(a) & 7) << 3;
+                }
+                break;
+            }
 
             case 8:                                     // short jump
                 if (size != 1)
@@ -741,31 +771,10 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 }
                 break;
 
-            case 0xb:                                   // mov with a segment register
-                if (IS_SEGMENT(a)) {
-                    MAKE_EA(b, CodeOf(a) & 7);
-                    *p |= 2;
-                } else if (IS_SEGMENT(b)) {
-                    MAKE_EA(a, CodeOf(b) & 7);
-                } else {
-                    continue;
-                }
+            case 7:                                     // no operand
+                if (Opcode_byte2[t->opcode])
+                    EMIT(Opcode_byte2[OpcodeOf(t)]);
                 break;
-
-            case 0xc:  {                                // push or pop of a segment register
-                if (!IS_SEGMENT(a))
-                    continue;
-                char *&place = tls_0.Cp;
-                place = p = buf + 1;
-                EMIT(*opbyte);
-                if (a->reg->number <= 0x48) {
-                    buf[1] |= (CodeOf(a) & 3) << 3;
-                } else {                                // fs, gs: 0f a0, 0f a1, 0f a8, 0f a9
-                    buf[1] = 0xf;
-                    *place++ = Second(t->opcode != 0x1fd) | (CodeOf(a) & 7) << 3;
-                }
-                break;
-            }
 
             case 0xd:                                   // the instructions that are like no other
                 switch (t->opcode) {
@@ -790,54 +799,7 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     break;
 
                 case 0x60: case 0x63: case 0x6d:        // conversions between mmx and xmm registers
-                    ordinary = true;
-                    break;
-
-                case 0x74:                              // data in the code
-                    tls_0.Cp = buf + 1;
-                    if (a->kind == 4) {
-                        if (KindOf(b) == 4)
-                            span(a->symbol, b->symbol, 0);
-                        else
-                            labelimagebase(a->symbol);
-                    } else {
-                        if (size == 8)
-                            value(a->intValue, 4);
-                        else
-                            value(a->intValue, size);
-                    }
-                    break;
-
-                case 0x7f:                              // enter
-                    value(IntOf(a), 2);
-                    value(IntOf(b), 1);
-                    break;
-
-                case 0x214:                             // retf
-                    *p |= 8;
-                    // and then as ret
-                case 0x82: case 0x212:                  // ret
-                    if (CoIsLoneRet(t) || IntOf(a) != 0)
-                        value(IntOf(a), 2);
-                    else
-                        *p |= 1;
-                    break;
-
-                case 0x213:                             // rep ret
-                    tls_0.Cp = buf + 1;
-                    value(0xc3f3, 2);
-                    break;
-
-                case 0xa9:                              // fild, fistp
-                    size = b->type.Size();
-                    // and then as fistp
-                case 0xae:
-                    if (size != 8)
-                        continue;
-                    *p |= 4;
-                    if (t->opcode == 0xa9)
-                        a = b;
-                    MAKE_EA_LATE(a, (Opcode_byte2[t->opcode] | 0x28) >> 3);
+                    rest = 1;
                     break;
 
                 case 0xd4: case 0xd7:                   // fst, fstp
@@ -858,6 +820,18 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     MAKE_EA_LATE(a, (Opcode_byte2[t->opcode] | 0x28) >> 3);
                     break;
 
+                case 0xa9:                              // fild, fistp
+                    size = b->type.Size();
+                    // and then as fistp
+                case 0xae:
+                    if (size != 8)
+                        continue;
+                    *p |= 4;
+                    if (t->opcode == 0xa9)
+                        a = b;
+                    MAKE_EA_LATE(a, (Opcode_byte2[t->opcode] | 0x28) >> 3);
+                    break;
+
                 case 0xc7: case 0xd8:                   // fnstsw ax
                     if (!IS_REG(a))
                         continue;
@@ -874,27 +848,55 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     *first |= IMMED(b, size, 1); }
                     break;
 
-                case 0xf6:                              // imul reg, r/m, imm
-                    MAKE_EA(b, a->reg->code);
-                    *p |= IMMED(b->next, size, 1);
+                case 0x2b3:                             // xchg
+                    if (size == 1)
+                        continue;
+                    if (IS_REG(a) && a->reg->family->number == 1 && a->reg->number != 0x41 && IS_REG(b)) {
+                        int code = b->reg->code;
+                        if (code > 7) {
+                            if (code < 0x10) {
+                                tls_0.rex |= 4;
+                            } else {
+                                code -= 0xf;
+                                tls_0.rex |= 0x40;
+                            }
+                        }
+                        *p |= code % 8;
+                        break;
+                    }
+                    if (IS_REG(b) && b->reg->family->number == 1 && b->reg->number != 0x41 && IS_REG(a)) {
+                        int code = a->reg->code;
+                        if (code > 7) {
+                            if (code >= 0x10) {
+                                code -= 0xf;
+                                tls_0.rex |= 0x40;
+                            } else {
+                                tls_0.rex |= 1;
+                            }
+                        }
+                        *p |= code % 8;
+                        break;
+                    }
+                    continue;
+
+                case 0x7f:                              // enter
+                    value(IntOf(a), 2);
+                    value(IntOf(b), 1);
                     break;
 
-                case 0xf8:                              // in
-                    if (b->opcode == 0x4f7) {
-                        *p = opbyte[1];
-                        EMIT(IntOf(b));
-                    }
-                    if (!DOPE(1) && size != 1)
+                case 0x214:                             // retf
+                    *p |= 8;
+                    // and then as ret
+                case 0x82: case 0x212:                  // ret
+                    if (CoIsLoneRet(t) || IntOf(a) != 0)
+                        value(IntOf(a), 2);
+                    else
                         *p |= 1;
                     break;
 
-                case 0x170:                             // out
-                    if (a->opcode == 0x4f7) {
-                        *p = opbyte[1];
-                        EMIT(IntOf(a));
-                    }
-                    if (!DOPE(1) && size != 1)
-                        *p |= 1;
+                case 0x213:                             // rep ret
+                    tls_0.Cp = buf + 1;
+                    value(0xc3f3, 2);
                     break;
 
                 case 0xfa: case 0xfb:                   // int 3, int n
@@ -924,49 +926,172 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 case 0x32d: case 0x332:
                     if (!IS_SSE(a))
                         *p |= 1;
-                    ordinary = true;
+                    rest = 1;
                     break;
 
                 case 0x142: case 0x143:                 // movdqa, movdqu
                     if (!IS_SSE(a))
                         *p |= 0x10;
-                    ordinary = true;
+                    rest = 1;
                     break;
 
-                case 0x151:                             // movq
-                    if (IS_SSE(a)) {
-                        if (KindOf(b) == 1 && b->type.Size() == 8 && !(b->kind == 1 && IN_RANGE(b, 0xf0, 0x11f))) {
-                            tls_0.rex = 0x48;           // from a general register: 66 rex.w 0f 6e
-                            start[-1] = 0xf;
-                            start[0] = 0x6e;
-                        } else {                        // f3 0f 7e
-                            out[-1] = 0xf3;
-                            start[-1] = 0xf;
-                            start[0] = 0x7e;
+                case 0xf8:                              // in
+                    if (b->opcode == 0x4f7) {
+                        *p = opbyte[1];
+                        EMIT(IntOf(b));
+                    }
+                    if (!DOPE(1) && size != 1)
+                        *p |= 1;
+                    break;
+
+                case 0xf6:                              // imul reg, r/m, imm
+                    MAKE_EA(b, a->reg->code);
+                    *p |= IMMED(b->next, size, 1);
+                    break;
+
+                case 0x74:                              // data in the code
+                    tls_0.Cp = buf + 1;
+                    if (a->kind == 4) {
+                        if (KindOf(b) == 4)
+                            span(a->symbol, b->symbol, 0);
+                        else
+                            labelimagebase(a->symbol);
+                    } else {
+                        if (size == 8)
+                            value(a->intValue, 4);
+                        else
+                            value(a->intValue, size);
+                    }
+                    break;
+
+                case 0x289: case 0x28b:                 // shld, shrd
+                    MAKE_EA(a, b->reg->code);
+                    if (IS_REG(b->next))
+                        *p |= 1;
+                    else
+                        EMIT(IntOf(b->next));
+                    break;
+
+                case 0x2b8: case 0x2b9: case 0x2ba: case 0x2bb:                     // cmppd: the predicate comes last
+                    trailingByte = 1;
+                    rest = 1;
+                    break;
+
+                case 0x31a: case 0x31c:                 // vmaskmov
+                    if (a->kind != 1) {
+                        if (IS_VECTOR(b)) {
+                            *p += 2;
+                        } else {
+                            assert(L"f:\\dd\\vctools\\compiler\\utc\\src\\p2\\amd64\\code.c", 0x7cb);
+                            __assume(0);
                         }
-                        ordinary = true;
+                    }
+                    rest = 1;
+                    break;
+
+                // avx moves with one opcode to load and another to store
+                case 0x326: case 0x327: case 0x32f: case 0x334: case 0x33e: case 0x342: case 0x344: case 0x345:
+                    if (!IS_VECTOR(a))
+                        ++*p;
+                    rest = 1;
+                    break;
+
+                case 0x32a: case 0x32b:                 // vmovdqa, vmovdqu
+                    if (!IS_VECTOR(a))
+                        *p |= 0x10;
+                    rest = 1;
+                    break;
+
+                case 0x33c:                             // vmovq
+                    if (IS_VECTOR(a) && (IS_VECTOR(b) || b->kind != 1)) {
+                        rest = 1;
                         break;
                     }
+                    if (a->kind != 1) {
+                        t->opcode = MapOpcode(0x33d);
+                        *p = 0xd6;
+                        rest = 1;
+                        break;
+                    }
+                    t->opcode = MapOpcode(0x328);
+                    *p = 0x6e;
+                    // and then as vmovd
+                case 0x328:                             // vmovd
+                    if (IS_INTEGER(a->type) && a->type.Size() == 8)
+                        tls_0.rex = 0x48;
+                    else if (IS_INTEGER(b->type) && b->type.Size() == 8)
+                        tls_0.rex = 0x48;
                     if (IS_SSE(b)) {
-                        if (a->kind == 1 && a->type.Size() == 8) {
-                            Swap(a, b);                 // to a general register: 66 rex.w 0f 7e
-                            tls_0.rex = 0x48;
-                            start[-1] = 0xf;
-                            start[0] = 0x7e;
-                        } else {                        // 66 0f d6
-                            start[0] = 0xd6;
-                        }
-                        ordinary = true;
-                        break;
-                    }
-                    // and then as movd
-                case 0x13e:                             // movd
-                    if (IS_MMX(b) || IS_SSE(b)) {
                         if (a->kind == 1)
                             Swap(a, b);
                         *p |= 0x10;
                     }
-                    ordinary = true;
+                    rest = 1;
+                    break;
+
+                case 0x2be:                             // extrq
+                    MAKE_EA(a, 0);
+                    IMMED(b, 1, 0);
+                    IMMED(c, 1, 0);
+                    break;
+
+                case 0x2c0: {                           // insertq
+                    Tuple *length = c, *index = d;
+                    MAKE_EA(b, a->reg->code);
+                    IMMED(length, 1, 0);
+                    IMMED(index, 1, 0);
+                    break;
+                }
+
+                case 0x250: case 0x251: case 0x252: case 0x375: case 0x376: case 0x377: case 0x379: case 0x475:     // pextrb
+                    MAKE_EA(a, b->reg->code);
+                    { Tuple *first = t->src; IMMED(first->next, 1, 0); }
+                    break;
+
+                case 0x276: case 0x277: case 0x278: case 0x279: case 0x27a: case 0x27b: case 0x27c: case 0x27d:     // setcc
+                    *p |= OpcodeOf(t) - 0x276;
+                    rest = 1;
+                    break;
+                case 0x27e: case 0x27f: case 0x280: case 0x281:                         // three arms, as with 0x476
+                    *p |= OpcodeOf(t) - 0x276;
+                    rest = 1;
+                    break;
+                case 0x282: case 0x283: case 0x284: case 0x285:
+                    *p |= OpcodeOf(t) - 0x276;
+                    rest = 1;
+                    break;
+
+                case 0x46d: case 0x46e:                 // lwpval, lwpins
+                    MAKE_EA_LATE(a, EXTENSION);
+                    IMMED(b, 4, 0);
+                    break;
+
+                // 0x4c2 (vextracti128) is a guess: the original has at least one more number here, between 0x46f and 0x4e9 and
+                // not 0x475. No instruction in that range has this form, so the case is never reached, whichever it is.
+                case 0x22d: case 0x247: case 0x30f: case 0x310: case 0x4c2: case 0x4ef:                 // vmread, extractps
+                    MAKE_EA(a, b->reg->code);
+                    break;
+
+                case 0x4f0:                             // xbegin to the next instruction
+                    value(0, 4);
+                    break;
+
+                case 0x4f2:                             // xabort
+                    { char number = a->intValue; value(number, 1); }
+                    break;
+
+                case 0x4f3: case 0x4f4:                 // xend, xtest: no operands
+                    rest = 0; break;        // false already; the store decides which jumps share a block at the end
+
+                default:
+                    __assume(0);
+                case 0x170:                             // out
+                    if (a->opcode == 0x4f7) {
+                        *p = opbyte[1];
+                        EMIT(IntOf(a));
+                    }
+                    if (!DOPE(1) && size != 1)
+                        *p |= 1;
                     break;
 
                 case 0x158: {                           // mov with a control, debug or test register
@@ -1012,164 +1137,53 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     { Tuple *first = t->src; IMMED(first->next, 1, 0); }
                     break;
 
-                case 0x1c8: case 0x254: case 0x255: case 0x256: case 0x28c: case 0x28d:                 // pinsrw, pinsrb, shufps
+                case 0x1c8:                             // pinsrw
+                    MAKE_EA(b, a->reg->code);
+                    { Tuple *second = t->src->next; IMMED(second->next, 1, 0); }
+                    break;
+
+                case 0x254: case 0x255: case 0x256: case 0x28c: case 0x28d:                 // pinsrw, pinsrb, shufps
                 case 0x381: case 0x382: case 0x383: case 0x384: case 0x3d5: case 0x3d6:
                     MAKE_EA(b, a->reg->code);
                     { Tuple *second = t->src->next; IMMED(second->next, 1, 0); }
                     break;
 
-                // 0x4c2 (vextracti128) is a guess: the original has at least one more number here, between 0x46f and 0x4e9 and
-                // not 0x475. No instruction in that range has this form, so the case is never reached, whichever it is.
-                case 0x22d: case 0x247: case 0x30f: case 0x310: case 0x4c2: case 0x4ef:                 // vmread, extractps
-                    MAKE_EA(a, b->reg->code);
-                    break;
-
-                case 0x250: case 0x251: case 0x252: case 0x375: case 0x376: case 0x377: case 0x379: case 0x475:     // pextrb
-                    MAKE_EA(a, b->reg->code);
-                    { Tuple *first = t->src; IMMED(first->next, 1, 0); }
-                    break;
-
-                case 0x276: case 0x277: case 0x278: case 0x279: case 0x27a: case 0x27b: case 0x27c: case 0x27d:     // setcc
-                    *p |= OpcodeOf(t) - 0x276;
-                    ordinary = true;
-                    break;
-                case 0x27e: case 0x27f: case 0x280: case 0x281:                         // three arms, as with 0x476
-                    *p |= OpcodeOf(t) - 0x276;
-                    ordinary = true;
-                    break;
-                case 0x282: case 0x283: case 0x284: case 0x285:
-                    *p |= OpcodeOf(t) - 0x276;
-                    ordinary = true;
-                    break;
-
-                case 0x289: case 0x28b:                 // shld, shrd
-                    MAKE_EA(a, b->reg->code);
-                    if (IS_REG(b->next))
-                        *p |= 1;
-                    else
-                        EMIT(IntOf(b->next));
-                    break;
-
-                case 0x2b3:                             // xchg
-                    if (size == 1)
-                        continue;
-                    if (IS_REG(a) && a->reg->family->number == 1 && a->reg->number != 0x41 && IS_REG(b)) {
-                        int code = b->reg->code;
-                        if (code > 7) {
-                            if (code >= 0x10) {
-                                code -= 0xf;
-                                tls_0.rex |= 0x40;
-                            } else {
-                                tls_0.rex |= 4;
-                            }
+                case 0x151:                             // movq
+                    if (IS_SSE(a)) {
+                        if (KindOf(b) == 1 && b->type.Size() == 8 && !(b->kind == 1 && IN_RANGE(b, 0xf0, 0x11f))) {
+                            tls_0.rex = 0x48;           // from a general register: 66 rex.w 0f 6e
+                            start[-1] = 0xf;
+                            start[0] = 0x6e;
+                        } else {                        // f3 0f 7e
+                            out[-1] = 0xf3;
+                            start[-1] = 0xf;
+                            start[0] = 0x7e;
                         }
-                        *p |= code % 8;
+                        rest = 1;
                         break;
                     }
-                    if (IS_REG(b) && b->reg->family->number == 1 && b->reg->number != 0x41 && IS_REG(a)) {
-                        int code = a->reg->code;
-                        if (code > 7) {
-                            if (code >= 0x10) {
-                                code -= 0xf;
-                                tls_0.rex |= 0x40;
-                            } else {
-                                tls_0.rex |= 1;
-                            }
-                        }
-                        *p |= code % 8;
-                        break;
-                    }
-                    continue;
-
-                case 0x2b8: case 0x2b9: case 0x2ba: case 0x2bb:                     // cmppd: the predicate comes last
-                    trailingByte = 1;
-                    ordinary = true;
-                    break;
-
-                case 0x2be:                             // extrq
-                    MAKE_EA(a, 0);
-                    IMMED(b, 1, 0);
-                    IMMED(c, 1, 0);
-                    break;
-
-                case 0x2c0: {                           // insertq
-                    Tuple *length = c, *index = d;
-                    MAKE_EA(b, a->reg->code);
-                    IMMED(length, 1, 0);
-                    IMMED(index, 1, 0);
-                    break;
-                }
-
-                case 0x31a: case 0x31c:                 // vmaskmov
-                    if (a->kind != 1) {
-                        if (IS_VECTOR(b)) {
-                            *p += 2;
-                        } else {
-                            assert(L"f:\\dd\\vctools\\compiler\\utc\\src\\p2\\amd64\\code.c", 0x7cb);
-                            __assume(0);
-                        }
-                    }
-                    ordinary = true;
-                    break;
-
-                // avx moves with one opcode to load and another to store
-                case 0x326: case 0x327: case 0x32f: case 0x334: case 0x33e: case 0x342: case 0x344: case 0x345:
-                    if (!IS_VECTOR(a))
-                        ++*p;
-                    ordinary = true;
-                    break;
-
-                case 0x32a: case 0x32b:                 // vmovdqa, vmovdqu
-                    if (!IS_VECTOR(a))
-                        *p |= 0x10;
-                    ordinary = true;
-                    break;
-
-                case 0x33c:                             // vmovq
-                    if (IS_VECTOR(a) && (IS_VECTOR(b) || b->kind != 1)) {
-                        ordinary = true;
-                        break;
-                    }
-                    if (a->kind != 1) {
-                        t->opcode = MapOpcode(0x33d);
-                        *p = 0xd6;
-                        ordinary = true;
-                        break;
-                    }
-                    t->opcode = MapOpcode(0x328);
-                    *p = 0x6e;
-                    // and then as vmovd
-                case 0x328:                             // vmovd
-                    if (IS_INTEGER(a->type) && a->type.Size() == 8)
-                        tls_0.rex = 0x48;
-                    else if (IS_INTEGER(b->type) && b->type.Size() == 8)
-                        tls_0.rex = 0x48;
                     if (IS_SSE(b)) {
+                        if (a->kind == 1 && a->type.Size() == 8) {
+                            Swap(a, b);                 // to a general register: 66 rex.w 0f 7e
+                            tls_0.rex = 0x48;
+                            start[-1] = 0xf;
+                            start[0] = 0x7e;
+                        } else {                        // 66 0f d6
+                            start[0] = 0xd6;
+                        }
+                        rest = 1;
+                        break;
+                    }
+                    // and then as movd
+                case 0x13e:                             // movd
+                    if (IS_MMX(b) || IS_SSE(b)) {
                         if (a->kind == 1)
                             Swap(a, b);
                         *p |= 0x10;
                     }
-                    ordinary = true;
+                    rest = 1;
                     break;
 
-                case 0x46d: case 0x46e:                 // lwpval, lwpins
-                    MAKE_EA_LATE(a, EXTENSION);
-                    IMMED(b, 4, 0);
-                    break;
-
-                case 0x4f0:                             // xbegin to the next instruction
-                    value(0, 4);
-                    break;
-
-                case 0x4f2:                             // xabort
-                    { char number = a->intValue; value(number, 1); }
-                    break;
-
-                case 0x4f3: case 0x4f4:                 // xend, xtest: no operands
-                    ordinary = false; break;        // false already; the store decides which jumps share a block at the end
-
-                default:
-                    __assume(0);
                 }
                 break;
 
@@ -1184,48 +1198,6 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                MAKE_EA_LATE(u, EXTENSION);
                 break;
             }
-
-            case 0xf: {                                 // x87 with an integer in memory
-                Tuple *u = a;
-                if (IS_REG(a))
-                    u = b;
-                if (!IS_REG(u) && (*form & FORM_DIRECTION ? size == 2 : size == 8))
-                    *p |= 4;
-               MAKE_EA_LATE(u, EXTENSION);
-                break;
-            }
-
-            case 0x10:                                  // r/m with an opcode extension
-                MAKE_EA_LATE(a, EXTENSION);
-                break;
-
-            case 0x11:                                  // two opcode bytes, the first a prefix: rex goes between them
-                EMIT(Opcode_byte2[t->opcode]);
-                p++;
-                break;
-
-            case 0x12:                                  // shifts and rotates
-                MAKE_EA_LATE(a, EXTENSION);
-                if (IS_REG(b))
-                    *p |= opbyte[1];
-                else if (IntOf(b) == 1)
-                    *p |= 0x10;
-                else
-                    value(IntOf(b), 1);
-                break;
-
-            case 0x13:                                  // r/m with an opcode extension
-                MAKE_EA(a, EXTENSION);
-                break;
-
-            case 0x14:                                  // accumulator, imm
-                if (!IS_REG(a) || a->reg->family->number != 1 || a->reg->number == 0x41 || !IS_IMMEDIATE(b))
-                    continue;
-                if ((*form & FORM_SIGNED) && b->opcode == 0x4f7 && (char)IntOf(b) == IntOf(b) &&
-                    (size >= 4 || !(tls_0.mod->field_398 & 0x40) && size == 2))
-                    continue;                           // the form with a sign-extended byte is shorter
-                *p |= IMMED(b, size, 0);
-                break;
 
             case 0x15: {                                // x87 arithmetic
                 if (a->reg->number != 0x4b || IS_REG(b) && b->reg->number == 0x4b) {
@@ -1247,7 +1219,33 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                     break;
                 }
                 *p = opbyte[1];
-                ordinary = true;
+                rest = 1;
+                break;
+
+            case 0xf: {                                 // x87 with an integer in memory
+                Tuple *u = a;
+                if (IS_REG(a))
+                    u = b;
+                if (!IS_REG(u) && (*form & FORM_DIRECTION ? size == 2 : size == 8))
+                    *p |= 4;
+               MAKE_EA_LATE(u, EXTENSION);
+                break;
+            }
+
+            case 0x10: {                                // r/m with an opcode extension
+                Tuple *u = a; MAKE_EA_LATE(u, EXTENSION);
+                break; }
+
+            case 0x11:                                  // two opcode bytes, the first a prefix: rex goes between them
+                EMIT(Opcode_byte2[t->opcode]);
+                p++;
+                break;
+
+            case 0x12:                                  // shifts and rotates
+                rest = 2;
+                break;
+            case 0x13:                                  // r/m with an opcode extension
+                MAKE_EA(a, EXTENSION);
                 break;
 
             case 0x17:                                  // sse compares: the predicate is a part of the opcode
@@ -1259,16 +1257,24 @@ int decode(tagFUNC *, Tuple *t, char *out, long offset, int fixups, tagSYMBOL *s
                 __assume(0);
             }
 
-            if (ordinary) {
+            if (rest == 1) {
                 if (n == 1) {
                     MAKE_EA(a, EXTENSION);
-                } else if (IS_REG(a)) {
+                } else if (!IS_REG(a)) {
+                    MAKE_EA(a, b->reg->code);
+                } else {
                     MAKE_EA(b, a->reg->code);
                     if (*form & FORM_DIRECTION)
                         *p |= 2;
-                } else {
-                    MAKE_EA(a, b->reg->code);
                 }
+            } else if (rest == 2) {
+                MAKE_EA_LATE(a, EXTENSION);
+                if (IS_REG(b))
+                    *p |= opbyte[1];
+                else if (IntOf(b) == 1)
+                    *p |= 0x10;
+                else
+                    value(IntOf(b), 1);
             }
             break;
         }
