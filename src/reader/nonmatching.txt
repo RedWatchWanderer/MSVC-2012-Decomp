@@ -1,3 +1,3 @@
 # whole bodies, not byte-exact: va  state  note   (tools/manifests.py)
-10129be0  open  81% other: calls, arguments, stores and conditions compared path by path, except inside three switches that test in another order (operand count, binary operators, intrinsics) and at the end of case b9, which were compared by reading only; left are those, the profile's inlining and cold blocks, registers and stack slots
+10129be0  open  82% regalloc: and block order; 633 of 719 blocks have the original's instructions with choices forced; what is known, tried and left, with the forced lines: docs/handoff/10129be0/README.md
 1014a5a0  open  80% other: whole body: the same calls, stores and memory as the original on random inputs in an interpreter; left are the profile (block order, cold pieces, copied tails), registers, slots and the callees whose dead arguments are still passed.

@@ -67,7 +67,7 @@ public:
     __forceinline TupleType(const TupleType &other) : bits(other.bits) {}
     __forceinline unsigned BaseType() const { return bits >> 12 & 0x1f; }
     __forceinline unsigned short Size() const { return (unsigned short)(bits & 0xfff); }
-    __forceinline bool IsBlock() const { return BaseType() == TY_STRUCT || BaseType() == TY_BLOCK; }
+    __forceinline bool IsBlock() const { return BaseType() == TY_BLOCK || BaseType() == TY_STRUCT; }
     __forceinline bool IsInteger() const { return (1 << BaseType() & 0x1e) != 0; }
     __forceinline bool IsPointer() const { return BaseType() == 3 || BaseType() == 4; }
 };
@@ -96,6 +96,7 @@ struct tagSYMBOL {
     };
     char field_43[0x15];
     tagCALLGRAPHNODE *node;                             // 0x58
+    __forceinline unsigned Access() const { unsigned value = access; __assume(this != 0); return value; }   // the assertion keeps `shr; and 7`
 };
 #pragma pack(pop)
 struct tagSYM {
@@ -321,29 +322,43 @@ template<> bool RichTypeIterator::operator!=(const _Myiter &) const;
 struct RichTypeMap : RichTypeTable {
     typedef RichTypeHash::_Mylist::_Nodeptr Entry;
     __forceinline Entry End() { return this->_List._Myhead; }
-    // lower_bound (0x101343b0), in line
-    __forceinline Entry FindEntry(const unsigned &id)
+    // lower_bound (0x101343b0), in line, with the steps of the one in <xhash>: the end of the bucket is found again for
+    // each entry, and the key is compared a second time to choose between two iterators
+    struct Where {
+        Entry _Ptr;
+        __forceinline explicit Where(Entry p) : _Ptr(p) {}
+        __forceinline bool operator==(const Where &other) const { return _Ptr == other._Ptr; }
+        __forceinline bool operator!=(const Where &other) const { return !(*this == other); }
+    };
+    __forceinline static unsigned HashBytes(const unsigned char *first, unsigned count)
     {
-        const unsigned char *bytes = (const unsigned char *)&id;
         unsigned hash = 0x811c9dc5;
-        hash = 0x1000193 * (hash ^ bytes[0]);
-        hash = 0x1000193 * (hash ^ bytes[1]);
-        hash = 0x1000193 * (hash ^ bytes[2]);
-        hash = 0x1000193 * (hash ^ bytes[3]);
-        unsigned bucket = hash & this->_Mask;
+        for (unsigned next = 0; next < count; ++next) {
+            hash ^= first[next];
+            hash *= 0x1000193;
+        }
+        return hash;
+    }
+    __forceinline static unsigned Hash(const unsigned &key) { return HashBytes((const unsigned char *)&key, sizeof(key)); }
+    __forceinline Where FindEntry(const unsigned &id)
+    {
+        unsigned bucket = Hash(id) & this->_Mask;
         if (this->_Maxidx <= bucket)
             bucket -= (this->_Mask >> 1) + 1;
-        for (Entry p = this->_Vec._Myfirst[2 * bucket]._Ptr; p != EndOf(bucket); p = p->_Next)
-            if (p->_Myval.first == id)
-                return p;
-        return End();
+        for (Where p(Low(bucket)); p != EndOf(bucket); p._Ptr = p._Ptr->_Next)
+            if (Same(p._Ptr->_Myval.first, id))
+                return !Same(id, p._Ptr->_Myval.first) ? Where(End()) : Where(p._Ptr);
+        return Where(End());
     }
 private:
-    __forceinline Entry EndOf(unsigned bucket)
+    __forceinline static bool Same(const unsigned &a, const unsigned &b) { return a == b; }
+    __forceinline Entry &Low(unsigned bucket) { return this->_Vec._Myfirst[2 * bucket]._Ptr; }
+    __forceinline Entry &High(unsigned bucket) { return this->_Vec._Myfirst[2 * bucket + 1]._Ptr; }
+    __forceinline Where EndOf(unsigned bucket)
     {
-        if (this->_Vec._Myfirst[2 * bucket]._Ptr == End())
-            return End();
-        return this->_Vec._Myfirst[2 * bucket + 1]._Ptr->_Next;
+        if (Low(bucket) == End())
+            return Where(End());
+        return Where(High(bucket)->_Next);
     }
 };
 struct tagMOD {
@@ -395,7 +410,18 @@ struct ReaderState {                                    // offsets and names cou
     char field_11554[0x123f4 - 0x11554];
     int managed;                                        // 0x123f4
 };
-extern __declspec(thread) ReaderState tls_8;
+// Two accessors in line, one for the block and one for the state in it: they bring the function over 10,000 tuples when
+// ComputeAddressTaken (0x1010be60) counts them, and it then calls the function too big. Under a profile c2 keeps only the
+// address of the thread's slot from there on and loads the block again at each use, as the original does. With one
+// accessor the count is about 8,500, and the block's address stays in a register.
+struct ThreadBlock { ReaderState state; };
+extern __declspec(thread) ThreadBlock tls_8;
+static __forceinline ThreadBlock *Block() { ThreadBlock *block = &tls_8; __assume(block != 0); return block; }
+static __forceinline ReaderState *State() { ThreadBlock *block = Block(); __assume(block != 0); ReaderState *state = &block->state; __assume(state != 0); return state; }
+// The module at work. The original reads it straight from the block in the helpers for types, and through State()
+// in the cases themselves.
+static __forceinline tagMOD *Module() { return tls_8.state.module; }
+
 
 class ValidateNoWorkerWrite {};
 template<class T, class V> class AccessControlled {
@@ -490,7 +516,7 @@ static __forceinline void OrphanAll12(const void *container) { g_103fc850(contai
 template <unsigned Size>
 static __forceinline char *GetMem28()
 {
-    pool_header *h = &tls_8.memory.pools[28];
+    pool_header *h = &State()->memory.pools[28];
     if (Size <= h->spareLeft) {
         char *p = h->spare;
         h->spare = p + Size;
@@ -504,13 +530,14 @@ static __forceinline char *GetMem28()
         return p;
     }
     pool *b = MEMALLO::GetPool();
-    char *data = (char *)(b + 1);
+    char *data;                                         // set in each branch, as in the original
     if (0xff8 - Size >= h->left) {
         // the new block has more room left than the current one: it becomes the current one
         b->next = h->blocks;
         h->blocks = b;
         h->spareLeft = h->left;
         h->spare = h->next;
+        data = (char *)(b + 1);
         h->next = data;
         h->left = b->size - Size;
         memset(data, 0, b->size & ~3u);
@@ -520,6 +547,7 @@ static __forceinline char *GetMem28()
     b->next = h->blocks->next;
     h->blocks->next = b;
     h->spareLeft = b->size - Size;
+    data = (char *)(b + 1);
     memset(data, 0, b->size & ~3u);
     h->spare = data + Size;
     return data;
@@ -537,7 +565,7 @@ template<> __declspec(noreturn) void TreeVector::_Xlen() const;
 // The part of the pool allocator without the pool's number: see RdrReadNextILExpression.
 template <class T> struct UTCPoolAllocatorBase {
     __forceinline UTCPoolAllocatorBase() {}
-    template <class U> __declspec(noinline) void construct(T *const p, U &&value) const { new ((void *)p) T(std::forward<U>(value)); }
+    template <class U> static __declspec(noinline) void __stdcall construct(T *const p, U &&value) { new ((void *)p) T(std::forward<U>(value)); }
 };
 
 // The library's vector functions, the inlined ones.
@@ -618,8 +646,9 @@ struct TreeStack : TreeVector {
     }
     __forceinline void PopBack()
     {
-        if (this->_Myfirst != this->_Mylast)
-            --this->_Mylast;
+        tagILTREE **last = this->_Mylast;
+        if (this->_Myfirst != last)
+            this->_Mylast = last - 1;
     }
     // pop_back on a path that never ran: empty() is a call there
     __forceinline void PopBackCold()
@@ -671,8 +700,10 @@ struct NodeQueue : NodeDeque {
         this->_Myoff &= this->_Mapsize * 4 - 1;
         size_type offset = this->_Myoff != 0 ? this->_Myoff : this->_Mapsize * 4;
         size_type block = (--offset / 4) & (this->_Mapsize - 1);
-        if (this->_Map[block] == 0)
-            this->_Map[block] = (tagNODE **)getmem(28, 4 * sizeof(tagNODE *));
+        if (this->_Map[block] == 0) {
+            tagNODE **cells = (tagNODE **)getmem(28, 4 * sizeof(tagNODE *));
+            this->_Map[block] = cells;
+        }
         tagNODE **place = this->_Map[block] + offset % 4;
         if (place != 0)     // placement new's test
             *place = value;
@@ -820,36 +851,55 @@ public:
     }
 };
 
+// Placement new; the one of <new> would be a call at the places the profile never saw.
+struct Place {
+    void *p;
+    __forceinline explicit Place(void *where) : p(where) {}
+};
+static __forceinline void *__cdecl operator new(unsigned, Place place) { return place.p; }
+static __forceinline void __cdecl operator delete(void *, Place) {}
+
 template<class T> static __forceinline T *AllocateTuple()
 {
-    Tuple *p = tls_8.freeTuples[sizeof(T)];
+    Tuple *p = State()->freeTuples[sizeof(T)];
     if (p) {
-        tls_8.freeTuples[sizeof(T)] = p->next;
+        State()->freeTuples[sizeof(T)] = p->next;
         memset(p, 0, sizeof(T));
     } else {
         p = (Tuple *)getmem(MP_HEAP, sizeof(T));
     }
     __assume(p != 0);
     p->allocationFlags |= 1;
-    return ::new(p) T;
+    return ::new(Place(p)) T;
 }
-static __forceinline Tuple *NewIntConst(TupleType type)
+// A copy of the type: the original has one in memory.
+static __forceinline void SetType(Tuple *t, TupleType type) { t->type = type; }
+static __forceinline unsigned short CurrentLine()
+{
+    unsigned short line = State()->line;
+    return line;
+}
+static __forceinline Tuple *NewIntConst(const TupleType &type)
 {
     IntConstTuple *t = AllocateTuple<IntConstTuple>();
     t->opcode = 0x4f7;
-    t->type = type;
+    SetType(t, type);
     return t;
+}
+// Tuple::FixIval in line; the type by value: the original has a second copy of it in memory.
+static __forceinline __int64 FixValue(__int64 value, TupleType type)
+{
+    int shift = (8 - (type.bits & 0xfff)) * 8;
+    unsigned base = type.BaseType();
+    if (base == 2 || base == 4)
+        return value & (~0ULL >> shift);
+    return (value << shift) >> shift;
 }
 // Tuple::MakeIntConst (0x100ae7a0)
 static __forceinline Tuple *MakeIntConst(TupleType type, __int64 value)
 {
     Tuple *t = NewIntConst(type);
-    int shift = (8 - (type.bits & 0xfff)) * 8;
-    unsigned base = type.BaseType();
-    if (base == 2 || base == 4)
-        ValueOf(t) = value & (~0ULL >> shift);
-    else
-        ValueOf(t) = (value << shift) >> shift;
+    ValueOf(t) = FixValue(value, type);
     return t;
 }
 static __forceinline Tuple *MakeIntConstCall(TupleType type, __int64 value)
@@ -870,8 +920,15 @@ static __forceinline Tuple *MakeExit(tagFUNC *func)
     ExitTuple *t = AllocateTuple<ExitTuple>();
     t->opcode = 0x593;
     t->func = func;
-    t->line = tls_8.line;
+    t->line = CurrentLine();
     return t;
+}
+// The symbol of a node. The __assume makes the compiler read it again at each use, as the original does.
+static __forceinline tagSYMBOL *SymbolOf(tagNODE *node)
+{
+    tagSYMBOL *&sym = node->sym;
+    __assume(&sym != 0);
+    return sym;
 }
 static __forceinline Tuple *MakeLabel(tagSYMBOL *sym)
 {
@@ -907,8 +964,9 @@ static __forceinline Tuple *MakeLabelRef(LabelTuple *label, int count)
     CodeAddrTuple *t = AllocateTuple<CodeAddrTuple>();
     t->opcode = 0x506;
     t->symbol = label->symbol;
-    volatile int &branches = label->symbol->branchCount;    // the original stores it back even where 0 is added
-    branches += count;
+    // (Not volatile, though the original stores the count back even where 0 is added: one volatile access anywhere in the
+    // function keeps the lookups' keys from sharing a stack slot, and they share one in the original.)
+    label->symbol->branchCount += count;
     return t;
 }
 // Whether the kind is one of a set, as the mask itself (docs/codegen.md)
@@ -939,7 +997,7 @@ static __forceinline Tuple *MakeJump(Tuple *label)
     branch->src = Tuple::UseLeaf(label);
     AppendMemRefRegs(branch, branch->src);
     AppendMemRefRegs(branch, branch->dst);
-    branch->line = tls_8.line;
+    branch->line = CurrentLine();
     return branch;
 }
 
@@ -952,8 +1010,12 @@ static __forceinline void LinkListAfter(Tuple *where, Tuple *list)
     if (!after)
         return;
     Tuple *tail = list;
-    while (Tuple *next = tail->next)
+    for (;;) {                                          // `while (next = tail->next)` would be turned around
+        Tuple *next = tail->next;
+        if (!next)
+            break;
         tail = next;
+    }
     tail->next = after;
     after->prev = tail;
 }
@@ -973,9 +1035,9 @@ static __forceinline void SwapTop(tagTUPSTACK **stack)
 static __forceinline tagTUPSTACK *NewStack()
 {
     tagTUPSTACK *s;
-    if (tls_8.freeStacks) {
-        s = tls_8.freeStacks;
-        tls_8.freeStacks = s->next;
+    if (State()->freeStacks) {
+        s = State()->freeStacks;
+        State()->freeStacks = s->next;
         Tuple *head = s->head;
         memset(s, 0, sizeof(*s));
         s->head = s->tail = head;
@@ -988,8 +1050,12 @@ static __forceinline tagTUPSTACK *NewStack()
 static __forceinline void PushEntry(tagTUPSTACK **stack, tagTUPSTACK *s, Tuple *list)
 {
     LinkListAfter(s->tail, list);
-    while (Tuple *next = list->next)
+    for (;;) {
+        Tuple *next = list->next;
+        if (!next)
+            break;
         list = next;
+    }
     s->tail = list;
     s->next = *stack;
     *stack = s;
@@ -1009,8 +1075,8 @@ static __forceinline void Drop(tagTUPSTACK **stack)
         Tuple::FreeList(s->list);
     s->head->next = 0;
     s->tail = s->head;
-    s->next = tls_8.freeStacks;
-    tls_8.freeStacks = s;
+    s->next = State()->freeStacks;
+    State()->freeStacks = s;
 }
 // RdrTupStackGen (0x101137d0): puts the entry's tuples behind `where`; the last of them comes back.
 static __forceinline Tuple *Generate(tagTUPSTACK *s, Tuple *where)
@@ -1028,7 +1094,11 @@ static __forceinline Tuple *Generate(tagTUPSTACK *s, Tuple *where)
         s->tail = tail;
     }
     if (s->head->next) {
-        LinkListAfter(where, s->head->next);
+        // In variables, and the __assume, because the original reads the head once for this
+        Tuple *head = s->head;
+        Tuple *first = head->next;
+        __assume(head != 0);
+        LinkListAfter(where, first);
         where = s->tail;
         s->head->next = 0;
         s->tail = s->head;
@@ -1039,27 +1109,42 @@ static __forceinline Tuple *Generate(tagTUPSTACK *s, Tuple *where)
 // The value a tuple stands for: a leaf itself, or the result of an instruction.
 static __forceinline Tuple *Result(Tuple *t) { return IsKind(t->kind, LEAVES) ? t : Op(t)->dst; }
 
+// The module, read again: the original does not keep it from the test for rich types.
+static __forceinline tagMOD *ModuleAgain()
+{
+    tagMOD *&module = tls_8.state.module;
+    __assume(&module != 0);
+    return module;
+}
 // The rich type of a node, from the module's table.
 static __forceinline tagRICHTYPE *FindRichType(unsigned id)
 {
     tagRICHTYPE *type = 0;
-    RichTypeMap *types = tls_8.module->types;
+    RichTypeMap *types = ModuleAgain()->types;
     if (types) {
         RichTypeHash::iterator it = types->lower_bound(id);
         if (it._Ptr != types->End())
-            type = it->second;
+            type = it._Ptr->_Myval.second;
+        else
+            type = 0;
     }
     return type;
 }
 // The same with the comparison of the iterators called
 static __forceinline tagRICHTYPE *FindRichTypeCold(unsigned id)
 {
-    tagRICHTYPE *type = 0;
-    RichTypeMap *types = tls_8.module->types;
+    tagRICHTYPE *type;
+    RichTypeMap *types = State()->module->types;
     if (types) {
         RichTypeHash::iterator it = types->lower_bound(id);
-        if (it != types->end())
-            type = it->second;
+        RichTypeHash::iterator last;
+        last._Ptr = types->End();
+        if (it != last)
+            type = it._Ptr->_Myval.second;
+        else
+            type = 0;
+    } else {
+        type = 0;
     }
     return type;
 }
@@ -1067,11 +1152,13 @@ static __forceinline tagRICHTYPE *FindRichTypeCold(unsigned id)
 static __forceinline tagRICHTYPE *FindRichTypeInline(unsigned id)
 {
     tagRICHTYPE *type = 0;
-    RichTypeMap *types = tls_8.module->types;
+    RichTypeMap *types = ModuleAgain()->types;
     if (types) {
-        RichTypeMap::Entry it = types->FindEntry(id);
-        if (it != types->End())
-            type = it->_Myval.second;
+        RichTypeMap::Where it = types->FindEntry(id);
+        if (it._Ptr != types->End())
+            type = it._Ptr->_Myval.second;
+        else
+            type = 0;
     }
     return type;
 }
@@ -1082,20 +1169,21 @@ static __forceinline tagRICHTYPE *NodeType(tagNODE *node, tagRICHTYPE *type)
         if (type->kind == 7)
             type = type->target;
         FunctionSignature *signature = type->signature;
-        type = signature->resultCount == 1 ? signature->result->type : 0;
+        auto *result = signature->result;
+        type = signature->resultCount == 1 ? result->type : 0;
     }
     return type;
 }
 static __forceinline void SetRichType(tagTUPSTACK *s, tagNODE *node)
 {
-    if (tls_8.module->hasRichTypes) {
+    if (Module()->hasRichTypes) {
         Tuple *leaf = Result(s->tail);
         leaf->richType = NodeType(node, FindRichType(node->typeId));
     }
 }
 static __forceinline void SetRichTypeInline(tagTUPSTACK *s, tagNODE *node)
 {
-    if (tls_8.module->hasRichTypes) {
+    if (Module()->hasRichTypes) {
         Tuple *leaf = Result(s->tail);
         leaf->richType = NodeType(node, FindRichTypeInline(node->typeId));
     }
@@ -1103,15 +1191,15 @@ static __forceinline void SetRichTypeInline(tagTUPSTACK *s, tagNODE *node)
 // Tells the call graph about a conversion between types that a virtual call may go through.
 static __forceinline void RecordUnsafeCast(tagFUNC *func, tagNODE *node)
 {
-    if (!tls_8.module->hasRichTypes)
+    if (!ModuleAgain()->hasRichTypes)
         return;
     int local = 0;
     tagNODE *from = node->tree->left->node;
     int op = from->op;
-    if (op == P1_NAME_VALUE && from->sym && from->sym->kind == 1 && from->sym->access == 3)
+    if (op == P1_NAME_VALUE && from->sym && from->sym->kind == 1 && from->sym->Access() == 3)
         local = 1;
-    tagRICHTYPE *target = TypeSystem::GetType(tls_8.module, node->typeId);
-    tagRICHTYPE *source = TypeSystem::GetType(tls_8.module, from->typeId);
+    tagRICHTYPE *target = TypeSystem::GetType(ModuleAgain(), node->typeId);
+    tagRICHTYPE *source = TypeSystem::GetType(Module(), from->typeId);
     if ((op == P1_NAME || op == P1_NAME_BA) && !source && TypeSystem::SymbolRichTypesPopulated && from->sym)
         source = from->sym->richType;
     if (source && target)
@@ -1158,13 +1246,16 @@ static __forceinline void AppendValueForCaller(tagTUPSTACK **stack, tagNODE *nod
     region->prev = (*stack)->head;
     (*stack)->tail = region;
 }
+// The tuple after this one, read again at each use as in the original.
+static __forceinline Tuple *NextOf(Tuple *t) { Tuple *&next = t->next; __assume(&next != 0); return next; }
 // The label all conditional branches of `x && y` or `x || y` go to when its value is made in a temporary: the code of
 // the prelist sets the temporary to 0 between two labels.
-static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value)
+static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value, Tuple *&first)
 {
     if (!value || !IsKind(value->kind, SYMBOL_LEAVES) || SymOf(value)->kind != 3 || SymOf(value)->definition)
         return false;
-    if (s->tail->kind != KIND_BLOCK || !s->prelist)
+    unsigned char kind = s->tail->kind;
+    if (kind != KIND_BLOCK || !s->prelist)
         return false;
     Tuple *end = s->prelist->tail;
     if (end->kind != KIND_LABEL)
@@ -1177,7 +1268,8 @@ static __forceinline bool IsShortCircuitValue(tagTUPSTACK *s, Tuple *value)
     Tuple *label = clear->prev;
     if (label->kind != KIND_LABEL)
         return false;
-    for (Tuple *t = s->prelist->head->next; t; t = t->next)
+    first = s->prelist->head;
+    for (Tuple *t = first->next; t; t = t->next)
         if (IsConditional(t) && ((CodeAddrTuple *)Op(t)->src)->symbol->label != label)
             return false;
     return true;
@@ -1190,10 +1282,13 @@ static __forceinline bool HasExcept(tagTUPSTACK *s)
     return false;
 }
 
-// @ 0x10129be0 open 81% other: calls, arguments, stores and conditions compared path by path, except inside three switches that test in another order (operand count, binary operators, intrinsics) and at the end of case b9, which were compared by reading only; left are those, the profile's inlining and cold blocks, registers and stack slots
+// @ 0x10129be0 open 82% regalloc: and block order; 633 of 719 blocks have the original's instructions with choices forced; what is known, tried and left, with the forced lines: docs/handoff/10129be0/README.md
 Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cur, int nest, int emitPragma)
 {
     tagTUPSTACK *stack = *pstack;
+    // One variable each for two places: the original has one stack slot for both.
+    tagTUPSTACK *popped;                                // the stack inside a switch, and the lists at the end
+    Tuple *tuple;                                       // the tuple at hand; many cases share this one variable
     int done = 0;
     int calleeKind = RDR_NORMAL;                        // what the nodes before a call say about it
     tagSYMBOL *callee = 0;
@@ -1205,9 +1300,9 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
     casenode_st *lastCase;
 
     for (;;) {
-        tagNODE *node = tls_8.reader->Next();
-        tls_8.node = node;
-        if (((tls_8.field_dce0 && node->op == P1_ARGUMENT) || (Expdat_nodeattrib[node->op] & NEEDS_POSTLIST))
+        tagNODE *node = State()->reader->Next();
+        State()->node = node;
+        if (((State()->field_dce0 && node->op == P1_ARGUMENT) || (Expdat_nodeattrib[node->op] & NEEDS_POSTLIST))
             && stack && stack->postlist && node->op != P1_CALL_BD && node->op != P1_CALL)
             RdrEmitPostList(&stack, node);
 
@@ -1238,6 +1333,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             case P1_AND: RdrBinaryOp(&stack, 0x531, 0); break;
             case P1_OR: RdrBinaryOp(&stack, 0x532, 0); break;
             case P1_DIV: RdrBinaryOp(&stack, 0x533, 0); break;
+            default: __assume(0);
             }
             break;
         case P1_NEG:
@@ -1256,16 +1352,20 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             } else {
                 unsigned char condition = RdrGetCondCode(&stack);
                 Op(stack->tail)->dst->resultCondition = TupCCInverse[condition];
-                Op(stack->tail)->dst->inverted = !Op(stack->tail)->dst->inverted;
+                Tuple *value = Op(stack->tail)->dst;
+                unsigned inverted = ~value->inverted & 1;
+                value->inverted = inverted;
             }
             break;
         case P1_ANDAND:
         case P1_OROR: {
             // the left operand's label also serves here if that operand has the same operator
-            Tuple *label = 0;
+            Tuple *label;
             if ((stack->flags & ENTRY_CONDITION)
                 && (((stack->flags & ENTRY_AND) && node->op == P1_ANDAND) || (!(stack->flags & ENTRY_AND) && node->op == P1_OROR)))
                 label = stack->list;
+            else
+                label = 0;
             SwapTop(&stack);
             RdrShortCircuit(&stack, label, node);
             Tuple *list = stack->list;
@@ -1295,11 +1395,11 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             RdrOpName(&stack, node, func);
             RdrExtract(stack, node->type, node->size, node->flags, node->align);
             if (node->type.IsBlock())
-                tls_8.blockSize = node->size;
-            if (tls_8.module->hasRichTypes) {
+                State()->blockSize = node->size;
+            if (Module()->hasRichTypes) {
                 Tuple *t = stack->tail;
                 if (t->kind == KIND_SYM && (SymOf(t)->field_9 & 1)) {
-                    Push(&stack, MakeIntConstCall(g_103ea4bc, tls_8.constructorOffset));
+                    Push(&stack, MakeIntConstCall(g_103ea4bc, State()->constructorOffset));
                     RdrBinaryOp(&stack, 0x52d, 0);
                 }
             }
@@ -1316,15 +1416,15 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             Tuple *label = node->sym->label;
             if (!label)
                 label = Tuple::MakeLabel(node->sym);
-            if (tls_8.exceptParent) {
+            if (State()->exceptParent) {
                 label->flags |= 2;
-                if (!tls_8.exceptTail) {
-                    tls_8.exceptTail = label;
-                    Op(tls_8.exceptParent)->list = tls_8.exceptTail;
+                if (!State()->exceptTail) {
+                    State()->exceptTail = label;
+                    Op(State()->exceptParent)->list = State()->exceptTail;
                 } else {
-                    tls_8.exceptTail->next = label;
-                    label->prev = tls_8.exceptTail;
-                    tls_8.exceptTail = label;
+                    State()->exceptTail->next = label;
+                    label->prev = State()->exceptTail;
+                    State()->exceptTail = label;
                 }
             } else {
                 Push(&stack, label);
@@ -1334,8 +1434,11 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         case P1_DEREF:
         case P1_CONVERT: {
             Tuple *t = stack->tail;
-            if (t->kind != KIND_BRANCH && node->type.IsInteger() && !node->type.IsPointer())
-                RdrCheckLongAddrAux(t, 0);
+            if (t->kind != KIND_BRANCH) {
+                unsigned base = node->type.BaseType();
+                if ((1 << base & 0x1e) && base != 3 && base != 4)
+                    RdrCheckLongAddrAux(t, 0);
+            }
             Dereference(stack, node->type, node->flags);
             SetRichType(stack, node);
             if (WpaBUPass)
@@ -1348,7 +1451,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             if (node->op == P1_TRUNCATE)
                 Result(stack->tail)->operandFlags |= 0x200;
             if (node->type.IsBlock())
-                tls_8.blockSize = node->size;
+                State()->blockSize = node->size;
             SetRichType(stack, node);
             if (WpaBUPass && node->op == P1_EXTRACT)
                 RecordUnsafeCast(func, node);
@@ -1390,10 +1493,10 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         }
         case P1_BITFIELD: {
-            Tuple *width = RdrTupStackPop(&stack);
+            tuple = RdrTupStackPop(&stack);
             Tuple *start = RdrTupStackPop(&stack);
-            stack->list = width;
-            Tuple::InsertListAfter(width, start, 0);
+            stack->list = tuple;
+            Tuple::InsertListAfter(tuple, start, 0);
             if ((unsigned short)node->size)
                 stack->flags |= ENTRY_100;
             stack->flags |= ENTRY_BITFIELD;
@@ -1401,17 +1504,18 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         }
         case P1_BRTRUE:
         case P1_BRFALSE: {
-            Tuple *label = node->sym->label;
-            if (!label)
-                label = Tuple::MakeNewLabel(node->sym);
+            tuple = node->sym->label;
+            if (!tuple)
+                tuple = Tuple::MakeNewLabel(SymbolOf(node));
             unsigned char condition = RdrGetCondCode(&stack);
             if (node->op == P1_BRFALSE)
                 condition = TupCCInverse[condition];
             Tuple *value = RdrTopStackDst(stack, 1, g_103ea4cc);
             value->resultCondition = 0;
-            Tuple *branch = Tuple::MakeBranch(0x546, condition, label, value, SymOf(value)->definition,
+            Tuple *branch = Tuple::MakeBranch(0x546, condition, tuple, value, SymOf(value)->definition,
                                               Tuple::InsertListAfter, stack->tail);
-            branch->branchInverted = value->inverted;
+            bool inverted = value->inverted;
+            branch->branchInverted = inverted;
             value->inverted = 0;
             if (node->op == P1_BRFALSE)
                 branch->branchInverted = !branch->branchInverted;
@@ -1419,49 +1523,52 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         }
         case P1_GOTO: {
-            Tuple *label = node->sym->label;
-            if (!label)
-                label = MakeLabel(node->sym);
-            Push(&stack, MakeJump(label));
+            tuple = node->sym->label;
+            if (!tuple)
+                tuple = MakeLabel(SymbolOf(node));
+            Push(&stack, MakeJump(tuple));
             break;
         }
         case P1_SWITCH: {
-            Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
-            TupleType type = value->type;
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            TupleType type = tuple->type;
             Tuple *copy = Tuple::MakeTmpVar(type);
-            stack->tail = Tuple::MakeUnary(0x510, type, copy, value, Tuple::InsertListAfter, stack->tail);
+            stack->tail = Tuple::MakeUnary(0x510, type, copy, tuple, Tuple::InsertListAfter, stack->tail);
             // the statements of the switch, with a stack and a list of their own
-            unsigned short line = tls_8.line;
+            unsigned short line = State()->line;
             Tuple *block = Tuple::MakeBlock();
-            tagTUPSTACK *inner = 0;
-            Tuple *end = RdrGetTuples(il, func, &inner, block, nest, 0);
+            popped = 0;
+            Tuple *end = RdrGetTuples(il, func, &popped, block, nest, 0);
             Tuple *code = block->next;
             Tuple::Free(block);
             code->prev = 0;
-            unsigned short endLine = tls_8.line;
-            tls_8.line = line;
-            stack->tail = tls_8.profiling ? PogoSwMakeSwitch(tls_8.cases, code, stack->tail) : SwGenSwitch(tls_8.cases, stack->tail);
+            unsigned short endLine = State()->line;
+            State()->line = line;
+            if (State()->profiling)
+                stack->tail = PogoSwMakeSwitch(State()->cases, code, stack->tail);
+            else
+                stack->tail = SwGenSwitch(State()->cases, stack->tail);
             Tuple::InsertListAfter(stack->tail, code, 0);
             stack->tail = end;
-            tls_8.line = endLine;
+            State()->line = endLine;
             lastCase = 0;
-            tls_8.cases = 0;
+            State()->cases = 0;
             break;
         }
         case P1_SWITCH_DEFAULT:
             Tuple::Free(RdrTupStackPop(&stack));
             lastCase = (casenode_st *)getmem(MP_READER, sizeof(casenode_st));
-            tls_8.cases = lastCase;
-            tls_8.cases->label = node->sym->label;
+            State()->cases = lastCase;
+            State()->cases->label = node->sym->label;
             break;
         case P1_SWITCH_CASE: {
             Tuple *value = RdrTupStackPop(&stack);
-            casenode_st *made = (casenode_st *)getmem(MP_READER, sizeof(casenode_st));
-            lastCase->next = made;
-            lastCase = made;
-            made->high = ValueOf(value);
-            made->low = ValueOf(value);
-            made->label = node->sym->label;
+            lastCase->next = (casenode_st *)getmem(MP_READER, sizeof(casenode_st));
+            lastCase = lastCase->next;
+            __int64 number = ValueOf(value);
+            lastCase->high = number;
+            lastCase->low = number;
+            lastCase->label = node->sym->label;
             Tuple::Free(value);
             break;
         }
@@ -1469,7 +1576,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             switch ((int)ValueOf(stack->tail)) {
             case 0xd8:
                 func->flags_e4 |= 0x1000;
-                if ((tls_8.module->flags_396 & 1) && !func->field_68 && !(func->symbol->attributes & 0x10000000))
+                if ((State()->module->flags_396 & 1) && !func->field_68 && !(func->symbol->attributes & 0x10000000))
                     GSMakeArrayPad(func);
                 break;
             case 0xdb:
@@ -1479,6 +1586,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 break;
             case 0x5fd:
                 func->flags_e8 |= 0x1000000;
+                _ReadWriteBarrier();
                 func->flags_e8 |= 0x800000;
                 break;
             case 0x5fe: case 0x5ff: case 0x600: case 0x601: case 0x602:
@@ -1517,11 +1625,12 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         case P1_EFFECT: {
             // the entry below the top (below two for a call that returns through memory) moves to the prelist of the top
             tagTUPSTACK *top = stack;
+            tagTUPSTACK *below = top->next;
             if (calleeKind > RDR_NORMAL) {
-                stack = top->next->next;
+                stack = below->next;
                 top->next->next = stack->next;
             } else {
-                stack = top->next;
+                stack = below;
                 top->next = stack->next;
             }
             stack->next = top;
@@ -1530,19 +1639,18 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 RdrInsertPrelist(stack);
             Tuple *block = Tuple::MakeBlock();
             Tuple *end = RdrTupStackGen(stack, block);
-            if (block->next) {
+            if (block->next)
                 LinkListAfter(stack->head, block->next);
-                stack->tail = end;
-            } else {
-                stack->tail = stack->head;
-            }
+            else
+                end = stack->head;
+            stack->tail = end;
             Tuple::Free(block);
             if (stack->postlist)
                 RdrAppendPostList(stack);
-            Tuple *list = stack->head->next;
+            tagTUPSTACK *s = stack;
+            Tuple *list = s->head->next;
             if (list)
                 list->prev = 0;
-            tagTUPSTACK *s = stack;
             stack = s->next;
             RdrFreeTupStack(s);
             if (list)
@@ -1552,16 +1660,16 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         case P1_ENTRY:
             RdrEntry(il, func, &stack, node, (RDRFUNCTYPE)calleeKind);
             calleeKind = RDR_NORMAL;
-            tls_8.constructorOffset = constructorOffset;
+            State()->constructorOffset = constructorOffset;
             constructorOffset = 0;
             break;
         case P1_EXIT:
             PushNew(&stack, MakeExit(func));
-            if (tls_8.endLabelUsed) {
-                Tuple::InsertBefore(stack->tail, tls_8.endLabel);
+            if (State()->endLabelUsed) {
+                Tuple::InsertBefore(stack->tail, State()->endLabel);
             } else {
-                Tuple::Free(tls_8.endLabel);
-                tls_8.endLabel = 0;
+                Tuple::Free(State()->endLabel);
+                State()->endLabel = 0;
             }
             break;
         case P1_END_OF_EXPR:
@@ -1576,23 +1684,23 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
         case P1_SCOPE_BEGIN:
             nest++;
             if (nest > 1) {
-                tls_8.scope = tls_8.scope->child;
+                State()->scope = State()->scope->child;
                 PragmaTuple *t = MakePragma(0x598);
-                t->scope = tls_8.scope->id;
+                t->scope = State()->scope->id;
                 Push(&stack, t);
             }
             break;
         case P1_SCOPE_END:
             if (nest > 1) {
                 PragmaTuple *t = MakePragma(0x599);
-                t->line = tls_8.line;
-                t->scope = tls_8.scope->id;
+                t->line = CurrentLine();
+                t->scope = State()->scope->id;
                 Push(&stack, t);
                 // the scope is done: the next one takes its place
-                tls_8.scope = tls_8.scope->parent;
-                tls_8.scope->child = tls_8.scope->child->child;
-                if (tls_8.scope->child)
-                    tls_8.scope->child->parent = tls_8.scope;
+                State()->scope = State()->scope->parent;
+                State()->scope->child = State()->scope->child->child;
+                if (State()->scope->child)
+                    State()->scope->child->parent = State()->scope;
             }
             if (!node->ival)
                 done = 1;
@@ -1600,27 +1708,33 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         case P1_ARGUMENT:
             RdrArgument(stack, node);
-            if (tls_8.module->hasRichTypes)
-                Op(stack->tail)->dst->richType = FindRichTypeInline(node->typeId);
+            if (Module()->hasRichTypes) {
+                Tuple *leaf = Op(stack->tail)->dst;
+                leaf->richType = FindRichTypeInline(node->typeId);
+            }
             break;
-        case P1_FILE:
-            tls_8.fileName = node->sym->name;
-            tls_8.field_11550 = node->sym->field_c;
-            if (wcslen((const wchar_t *)tls_8.fileName) >= 0x104)
+        case P1_FILE: {
+            tagSYMBOL *file = node->sym;
+            State()->fileName = file->name;
+            State()->field_11550 = file->field_c;
+            if (wcslen((const wchar_t *)State()->fileName) >= 0x104)
                 assert(VLINES_C, 0x74);
-            tls_8.field_dcb0 = 0;
-            tls_8.line = 0;
+            State()->field_dcb0 = 0;
+            State()->line = 0;
             break;
+        }
         case P1_ADDRESS: {
             Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
             if (stack->head->next) {
                 if (Tuple::HasVolatile(value)) {
-                    stack->tail = Tuple::MakeTmpUnary(0x511, value->type, value, Tuple::InsertListAfter, stack->tail);
-                    value = Op(stack->tail)->dst;
+                    Tuple *made = Tuple::MakeTmpUnary(0x511, value->type, value, Tuple::InsertListAfter, stack->tail);
+                    stack->tail = made;
+                    value = Op(made)->dst;
                 }
                 stack->tail = Tuple::MakeTmpUnary(0x517, value->type, value, Tuple::InsertListAfter, stack->tail);
             } else {
-                AppendListCall(stack, value);
+                Tuple::InsertListAfter(stack->tail, value, 0);
+                stack->tail = value;
             }
             break;
         }
@@ -1662,19 +1776,20 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         case P1_ADD_POINTER: {
             RdrBinaryOp(&stack, 0x52c, 1);
-            Tuple *value = Op(stack->tail)->dst;
-            SymOf(value)->field_38 |= 1;
-            if (value->type.Size() != g_103ea4b0.Size()) {
-                RdrAddCvts(&value, g_103ea4b0, &stack->tail);
+            tuple = Op(stack->tail)->dst;
+            TupleType pointer = g_103ea4b0;
+            SymOf(tuple)->field_38 |= 1;
+            if (tuple->type.Size() != pointer.Size()) {
+                RdrAddCvts(&tuple, g_103ea4b0, &stack->tail);
             } else {
-                SymOf(value)->definition->type = g_103ea4b0;
-                Tuple::ChangeLeafType(value, g_103ea4b0);
+                SetType(SymOf(tuple)->definition, g_103ea4b0);
+                Tuple::ChangeLeafType(tuple, g_103ea4b0);
             }
             break;
         }
         case P1_ADD_IF_NOT_NULL: {
-            Tuple *offset = RdrTupStackPop(&stack);
-            if ((int)ValueOf(offset)) {
+            tuple = RdrTupStackPop(&stack);
+            if ((int)ValueOf(tuple)) {
                 // x ? x + offset : 0
                 RdrTupStackPush(&stack, RdrRegenTupVal(stack));
                 SwapTop(&stack);
@@ -1684,29 +1799,32 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 tagTUPSTACK *postlist = stack->postlist;
                 stack->postlist = 0;
                 SwapTop(&stack);
-                RdrTupStackPush(&stack, offset);
+                RdrTupStackPush(&stack, tuple);
                 RdrBinaryOp(&stack, 0x52c, 0);
                 RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 0));
                 RdrQuestionOp(&stack, 0, 0, 0);
                 stack->postlist = postlist;
             } else {
-                Tuple::Free(offset);
+                Tuple::Free(tuple);
             }
             break;
         }
         case P1_SUB_BASE: {
             RdrBinaryOp(&stack, 0x52d, 1);
-            Tuple *t = stack->tail;
-            if (t->opcode == 0x52d && Op(t)->src->kind == KIND_INTCONST)
-                RdrRemoveBaseComp(t);
+            if (stack->tail->opcode == 0x52d) {
+                tuple = stack->tail;
+                unsigned char kind = Op(tuple)->src->kind;
+                if (kind == KIND_INTCONST)
+                    RdrRemoveBaseComp(tuple);
+            }
             break;
         }
         case P1_EXCEPT_8D: {
             RdrPreHoistTuples(stack, Tuple::MakeExcept(0x573, g_103ea4bc));
-            Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
-            RdrAddCvts(&value, g_103ea4bc, &stack->tail);
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            RdrAddCvts(&tuple, g_103ea4bc, &stack->tail);
             Tuple *t = Tuple::MakeExcept(0x574, g_103ea4bc);
-            Tuple::AppendSrc(t, value);
+            Tuple::AppendSrc(t, tuple);
             AppendListCall(stack, t);
             break;
         }
@@ -1729,24 +1847,24 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             break;
         case P1_CONSTRUCTOR:
             calleeKind = RDR_CONSTRUCTOR;
-            if (tls_8.module->hasRichTypes)
+            if (State()->module->hasRichTypes)
                 constructorOffset = node->value;
             break;
         case P1_VIRTUAL:
             calleeKind = RDR_VIRTUAL;
             if (TypeSystem::builder) {
-                if (TypeSystem::builder.value->ShouldBuildTypes(tls_8.module)) {
+                if (TypeSystem::builder.value->ShouldBuildTypes(State()->module)) {
                     tagCALLGRAPHNODE *caller = func->symbol->node;
                     if (caller && WpaBUPass && !(caller->field_b3 & 2))
                         RdrFindDevirtualizationParams(node, devirtualizedType, devirtualizedOffset, devirtualizedSymbol);
                 }
-            } else if (tls_8.module->hasRichTypes) {
+            } else if (State()->module->hasRichTypes) {
                 devirtualizedSymbol = node->tree->left->node->sym;
             }
             break;
         case P1_TEMPORARY: {
             int type = iltype(node->type);
-            if ((node->flags & 0x1000) && (tls_8.module->flags_398 & 2))
+            if ((node->flags & 0x1000) && (State()->module->flags_398 & 2))
                 type = 0xc;
             int size = node->type.IsBlock() ? node->size : node->type.Size();
             tagSYMBOL *sym = do_allotemp(func, node->field_2c, type, size, node->align, node->flags & 0x2000);
@@ -1778,10 +1896,11 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 stack->tail = stack->head;
                 break;
             }
-            Tuple *value = RdrTopStackDst(stack, 0, g_103ea4cc);
-            if (IsShortCircuitValue(stack, value)) {
+            tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+            Tuple *first;                               // the block at the start of the prelist
+            if (IsShortCircuitValue(stack, tuple, first)) {
                 // each conditional branch gets the value of its condition instead
-                Tuple *t = stack->prelist->head->next;
+                Tuple *t = NextOf(first);
                 RdrTupStackPush(&stack, Tuple::MakeBlock());
                 for (Tuple *next; t; t = next) {
                     next = t->next;
@@ -1799,10 +1918,10 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                     RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 1));
                     RdrTupStackPush(&stack, Tuple::MakeIntConst(g_103ea4bc, 0));
                     RdrQuestionOp(&stack, 0, 0, 1);
-                    value = RdrTopStackDst(stack, 0, g_103ea4cc);
-                    AppendValueForCaller(&stack, node, value);
+                    tuple = RdrTopStackDst(stack, 0, g_103ea4cc);
+                    AppendValueForCaller(&stack, node, tuple);
                     Tuple *right;
-                    RdrTopStackMerge(&stack, &value, &right, 1);
+                    RdrTopStackMerge(&stack, &tuple, &right, 1);
                 }
                 SwapTop(&stack);
                 RdrFreePreList(stack);
@@ -1810,15 +1929,15 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
                 Tuple::FreeList(stack->head->next);
                 stack->tail = stack->head;
                 RdrTupStackPop(&stack);
-                value = 0;
+                tuple = 0;
             }
             RdrFreePreList(stack);
             RdrFreePostList(stack);
-            if (value) {
-                AppendValueForCaller(&stack, node, value);
-                if (value->kind == KIND_INTCONST && ValueOf(value) == 0) {
-                    stack->tail = Tuple::MakeBranch(0x54e, 0, tls_8.endLabel, 0, 0, Tuple::InsertListAfter, stack->tail);
-                    tls_8.endLabelUsed = true;
+            if (tuple) {
+                AppendValueForCaller(&stack, node, tuple);
+                if (tuple->kind == KIND_INTCONST && ValueOf(tuple) == 0) {
+                    stack->tail = Tuple::MakeBranch(0x54e, 0, State()->endLabel, 0, 0, Tuple::InsertListAfter, stack->tail);
+                    State()->endLabelUsed = true;
                 }
             }
             for (tagILTREE *tree = node->tree->parent; tree; tree = tree->parent) {
@@ -1837,7 +1956,7 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             calleeKind = RDR_THUNK;
             break;
         case P1_OVERFLOW:
-            if (tls_8.managed) {
+            if (State()->managed) {
                 RdrOverflowcheck(&stack);
             } else {
                 Tuple::Free(RdrTupStackPop(&stack));
@@ -1864,34 +1983,34 @@ Tuple *RdrGetTuples(tagILMAP *il, tagFUNC *func, tagTUPSTACK **pstack, Tuple *cu
             if (!stack)
                 continue;
             // the statement is complete: its tuples go behind `cur`
-            if (tls_8.statementScope && emitPragma) {
+            if (State()->statementScope && emitPragma) {
                 PragmaTuple *t = (PragmaTuple *)Tuple::MakePragma(0x598);
-                t->scope = tls_8.statementScope;
+                t->scope = State()->statementScope;
                 t->field_24 = 1;
                 Tuple::InsertListAfter(cur, t, 0);
                 cur = t;
             }
-            tagTUPSTACK *list = stack->prelist;
-            while (list) {
-                cur = RdrTupStackGen(list, cur);
-                RdrTupStackPop(&list);
+            popped = stack->prelist;
+            while (popped) {
+                cur = RdrTupStackGen(popped, cur);
+                RdrTupStackPop(&popped);
             }
             stack->prelist = 0;
             cur = Generate(stack, cur);
-            list = stack->postlist;
-            while (list) {
-                cur = RdrTupStackGen(list, cur);
-                RdrTupStackPop(&list);
+            popped = stack->postlist;
+            while (popped) {
+                cur = RdrTupStackGen(popped, cur);
+                RdrTupStackPop(&popped);
             }
             stack->postlist = 0;
             Drop(&stack);
-            if (tls_8.statementScope && emitPragma) {
+            if (State()->statementScope && emitPragma) {
                 PragmaTuple *t = (PragmaTuple *)Tuple::MakePragma(0x599);
-                t->scope = tls_8.statementScope;
+                t->scope = State()->statementScope;
                 t->field_24 = 1;
                 Tuple::InsertListAfter(cur, t, 0);
                 cur = t;
-                tls_8.statementScope = 0;
+                tls_8.state.statementScope = 0;
             }
         } else if (done) {
             break;
